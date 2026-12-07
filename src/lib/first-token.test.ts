@@ -33,11 +33,13 @@ describe("medianOfSorted", () => {
 });
 
 describe("collectFirstTokenMedians", () => {
-  it("精确（zcode/kcode/antigravity/dsh）与估算（claude/codex）分开统计", () => {
+  it("精确（zcode/kcode/antigravity/dsh/devin/stepcode）与估算（claude/codex）分开统计", () => {
     const medians = collectFirstTokenMedians([
       record("zcode", 100),
       record("zcode", 300),
       record("zcode", 200),
+      record("stepcode", 150),
+      record("stepcode", 250),
       record("claude", 900),
       record("codex", 700),
       // 失败请求不参与。

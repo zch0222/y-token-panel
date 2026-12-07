@@ -21,6 +21,7 @@ test("桌面端核心用量流程：筛选、图表、分页、详情、导出�
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "用量统计" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^StepCode/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /^总请求数/ })).toContainText("25");
 
   await page.getByRole("button", { name: /^总请求数/ }).click();

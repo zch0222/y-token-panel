@@ -1,6 +1,6 @@
 "use client";
 
-import { Bird, Bot, Briefcase, Layers, Moon, Orbit, Pi, Sparkles, SquareTerminal, Telescope, Waves, Zap, type LucideIcon } from "lucide-react";
+import { Bird, Bot, Briefcase, Cpu, Layers, Moon, Orbit, Pi, Sparkles, SquareTerminal, Telescope, Waves, Zap, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   HARNESS_OPTIONS,
@@ -30,6 +30,7 @@ const icons: Record<"all" | HarnessId, LucideIcon> = {
   antigravity: Orbit,
   pidesktop: Pi,
   devin: Bird,
+  stepcode: Cpu,
 };
 
 const iconStyles: Record<"all" | HarnessId, string> = {
@@ -46,6 +47,7 @@ const iconStyles: Record<"all" | HarnessId, string> = {
   antigravity: "bg-fuchsia-500/12 text-fuchsia-400",
   pidesktop: "bg-cyan-500/12 text-cyan-400",
   devin: "bg-indigo-500/12 text-indigo-400",
+  stepcode: "bg-slate-500/12 text-slate-400",
 };
 
 export function HarnessSwitcher({

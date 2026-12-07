@@ -14,6 +14,7 @@ export const HARNESS_OPTIONS = [
   { id: "antigravity", label: "Antigravity", description: "Google Antigravity IDE / CLI 本地会话" },
   { id: "pidesktop", label: "Pi Desktop", description: "PI-Desktop 桌面端本地会话" },
   { id: "devin", label: "Devin", description: "Devin Desktop / CLI 本地会话" },
+  { id: "stepcode", label: "StepCode", description: "StepCode CLI 本地会话" },
 ] as const;
 
 export type HarnessId = (typeof HARNESS_OPTIONS)[number]["id"];
@@ -59,8 +60,8 @@ export interface UsageRecord {
    */
   estimatedDurationMs?: number;
   /**
-   * 首 token 耗时（毫秒）。ZCode / KCode / Antigravity / DSH 为原生精确计时；
-   * Claude / Codex 按时间戳推算（见 first-token.ts）；其余 Harness 没有。
+   * 首 token 耗时（毫秒）。ZCode / KCode / Antigravity / DSH / Devin / StepCode
+   * 为原生精确计时；Claude / Codex 按时间戳推算（见 first-token.ts）；其余没有。
    */
   firstTokenMs?: number;
   /** 实际查价使用的归一化/命中模型；找不到价格时缺失。 */

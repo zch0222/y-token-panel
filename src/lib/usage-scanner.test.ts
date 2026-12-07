@@ -16,6 +16,8 @@ import {
 import { readDevinUsage } from "@/lib/devin";
 import { readOpenCodeUsage } from "@/lib/opencode";
 import { readZcodeUsage } from "@/lib/zcode";
+import { readStepCodeUsage } from "@/lib/stepcode";
+import { readStepCodeUsageIncremental } from "@/lib/stepcode-incremental";
 import { scanUsageForStorage, type UsageReader } from "@/lib/usage-scanner";
 
 vi.mock("@/lib/devin", () => ({ readDevinUsage: vi.fn() }));
@@ -31,6 +33,8 @@ vi.mock("@/lib/pi-desktop", () => ({ readPiDesktopUsage: vi.fn() }));
 vi.mock("@/lib/qoder", () => ({ readQoderUsage: vi.fn() }));
 vi.mock("@/lib/workbuddy", () => ({ readWorkBuddyUsage: vi.fn() }));
 vi.mock("@/lib/zcode", () => ({ readZcodeUsage: vi.fn() }));
+vi.mock("@/lib/stepcode", () => ({ readStepCodeUsage: vi.fn() }));
+vi.mock("@/lib/stepcode-incremental", () => ({ readStepCodeUsageIncremental: vi.fn() }));
 vi.mock("@/lib/claude-incremental", () => ({ readClaudeUsageIncremental: vi.fn() }));
 vi.mock("@/lib/codex-incremental", () => ({ readCodexUsageIncremental: vi.fn() }));
 vi.mock("@/lib/dsh-incremental", () => ({ readDshUsageIncremental: vi.fn() }));
@@ -54,10 +58,12 @@ describe("scanUsageForStorage 来源错误隔离", () => {
     dsh: vi.fn(),
     antigravity: vi.fn(),
     pidesktop: vi.fn(),
+    stepcode: vi.fn(),
   };
   const zcodeReader = vi.fn<UsageReader>();
   const opencodeReader = vi.fn<UsageReader>();
   const devinReader = vi.fn<UsageReader>();
+  const stepcodeReader = vi.fn<UsageReader>();
 
   function record(id: string, harness: HarnessId, timestamp: number): UsageRecord {
     return {
@@ -128,9 +134,11 @@ describe("scanUsageForStorage 来源错误隔离", () => {
     vi.mocked(readCodeBuddyUsageIncremental).mockImplementation(incrementals.codebuddy);
     vi.mocked(readKcodeUsageIncremental).mockImplementation(incrementals.kcode);
     vi.mocked(readWorkBuddyUsageIncremental).mockImplementation(incrementals.workbuddy);
+    vi.mocked(readStepCodeUsageIncremental).mockImplementation(incrementals.stepcode);
     vi.mocked(readZcodeUsage).mockImplementation(zcodeReader);
     vi.mocked(readOpenCodeUsage).mockImplementation(opencodeReader);
     vi.mocked(readDevinUsage).mockImplementation(devinReader);
+    vi.mocked(readStepCodeUsage).mockImplementation(stepcodeReader);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
   });
 
@@ -141,6 +149,7 @@ describe("scanUsageForStorage 来源错误隔离", () => {
     zcodeReader.mockReset();
     opencodeReader.mockReset();
     devinReader.mockReset();
+    stepcodeReader.mockReset();
   });
 
   function stubAllSources(): void {
@@ -166,6 +175,16 @@ describe("scanUsageForStorage 来源错误隔离", () => {
         scannedFiles: 1,
         skippedFiles: 0,
         source: "/tmp/devin",
+        sourceAvailable: true,
+      }),
+    );
+    stepcodeReader.mockImplementation(async () =>
+      Promise.resolve({
+        harness: "stepcode",
+        records: [record("stepcode-1", "stepcode", 1000)],
+        scannedFiles: 1,
+        skippedFiles: 0,
+        source: "/tmp/stepcode",
         sourceAvailable: true,
       }),
     );
@@ -210,7 +229,7 @@ describe("scanUsageForStorage 来源错误隔离", () => {
       "codex-2",
     ]);
     // 失败来源不提交增量事务（游标保持）。
-    expect(second.incrementals).toHaveLength(8);
+    expect(second.incrementals).toHaveLength(9);
     expect(second.incrementals.map((item) => item.harness)).not.toContain("claude");
     expect(errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("claude"),
@@ -224,7 +243,7 @@ describe("scanUsageForStorage 来源错误隔离", () => {
     const result = await scanUsageForStorage(store);
     const harnesses = result.usage.sources.map((source) => source.harness);
     expect(harnesses).not.toContain("dsh");
-    expect(harnesses).toHaveLength(11);
+    expect(harnesses).toHaveLength(12);
     await commitRound(result);
     expect(store.readNormalizedRecords("dsh")).toHaveLength(0);
   });
@@ -243,7 +262,7 @@ describe("scanUsageForStorage 来源错误隔离", () => {
     it("只扫描目标来源，其余来源沿用已提交记录与摘要", async () => {
       stubAllSources();
       await commitRound(await scanUsageForStorage(store));
-      expect(store.readNormalizedRecords()).toHaveLength(12);
+      expect(store.readNormalizedRecords()).toHaveLength(13);
 
       // 第二轮只同步 codex：新记录替换，其他来源保持第一轮数据。
       incrementals.codex.mockImplementation(async () =>
@@ -255,6 +274,7 @@ describe("scanUsageForStorage 来源错误隔离", () => {
       zcodeReader.mockClear();
       opencodeReader.mockClear();
       devinReader.mockClear();
+      stepcodeReader.mockClear();
 
       const result = await scanUsageForStorage(store, "codex");
 
@@ -267,9 +287,10 @@ describe("scanUsageForStorage 来源错误隔离", () => {
       expect(zcodeReader).not.toHaveBeenCalled();
       expect(opencodeReader).not.toHaveBeenCalled();
       expect(devinReader).not.toHaveBeenCalled();
+      expect(stepcodeReader).not.toHaveBeenCalled();
 
       // 合并结果仍覆盖全部来源；其他来源数据与第一轮一致。
-      expect(result.usage.sources).toHaveLength(12);
+      expect(result.usage.sources).toHaveLength(13);
       await commitRound(result);
       const records = store.readNormalizedRecords();
       expect(records.filter((item) => item.harness === "codex").map((item) => item.id)).toEqual([

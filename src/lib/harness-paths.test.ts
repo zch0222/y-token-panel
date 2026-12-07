@@ -14,6 +14,7 @@ import { qoderSource } from "@/lib/qoder";
 import { workBuddySource } from "@/lib/workbuddy";
 import { resolveDevinDatabasePath } from "@/lib/devin";
 import { resolveZcodeDatabasePath } from "@/lib/zcode";
+import { stepCodeAgentDir, stepCodeSessionRoot } from "@/lib/stepcode";
 
 const ENV_KEYS = [
   "CODEBUDDY_DATA_DIR",
@@ -42,6 +43,9 @@ const ENV_KEYS = [
   "DEVIN_SESSIONS_DIR",
   "DEVIN_CONFIG_HOME",
   "DEVIN_SESSION_STORE",
+  "STEPCODE_CONFIG_DIR",
+  "STEP_CODING_AGENT_DIR",
+  "STEP_CODING_AGENT_SESSION_DIR",
 ] as const;
 const original = new Map<string, string | undefined>();
 const temporaryRoots: string[] = [];
@@ -258,6 +262,25 @@ describe("Harness 配置路径与本机实现一致", () => {
     process.env.DEVIN_DATA_DIR = "/data/devin-root";
     expect(resolveDevinDatabasePath()).toBe(
       path.join(path.resolve("/data/devin-root"), "cli", "sessions.db"),
+    );
+  });
+
+  it("StepCode 对齐 agent/session 目录解析，空白忽略并支持波浪号", () => {
+    process.env.STEPCODE_CONFIG_DIR = "   ";
+    expect(stepCodeSessionRoot({ env: {}, homeDir: "/home/tester" })).toBe(
+      path.join("/home/tester", ".stepcode", "agent", "sessions"),
+    );
+    process.env.STEPCODE_CONFIG_DIR = ".stepcode-dev";
+    expect(stepCodeAgentDir({ homeDir: "/home/tester" })).toBe(
+      path.join("/home/tester", ".stepcode-dev", "agent"),
+    );
+    process.env.STEP_CODING_AGENT_DIR = "~/stepcode-agent";
+    expect(stepCodeAgentDir({ homeDir: "/home/tester" })).toBe(
+      path.join("/home/tester", "stepcode-agent"),
+    );
+    process.env.STEP_CODING_AGENT_SESSION_DIR = "  /data/stepcode-sessions  ";
+    expect(stepCodeSessionRoot({ homeDir: "/home/tester" })).toBe(
+      path.resolve("/data/stepcode-sessions"),
     );
   });
 

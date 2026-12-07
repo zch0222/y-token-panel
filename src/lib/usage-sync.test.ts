@@ -33,6 +33,9 @@ function stubDataDirectories(): void {
     "DEVIN_DATA_DIR",
     "DEVIN_SESSIONS_DIR",
     "DEVIN_CONFIG_HOME",
+    "STEPCODE_CONFIG_DIR",
+    "STEP_CODING_AGENT_DIR",
+    "STEP_CODING_AGENT_SESSION_DIR",
   ];
   for (const variable of variables) {
     vi.stubEnv(variable, path.join(root, "missing", variable));

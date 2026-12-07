@@ -13,6 +13,8 @@ import { readOpenCodeUsage } from "@/lib/opencode";
 import { readPiDesktopUsage } from "@/lib/pi-desktop";
 import { readQoderUsage } from "@/lib/qoder";
 import { readQoderUsageIncremental } from "@/lib/qoder-incremental";
+import { readStepCodeUsage } from "@/lib/stepcode";
+import { readStepCodeUsageIncremental } from "@/lib/stepcode-incremental";
 import { readWorkBuddyUsage } from "@/lib/workbuddy";
 import {
   readCodeBuddyUsageIncremental,
@@ -65,6 +67,7 @@ const usageReaders: Array<{ harness: HarnessId; read: UsageReader }> = [
   { harness: "antigravity", read: readAntigravityUsage },
   { harness: "pidesktop", read: readPiDesktopUsage },
   { harness: "devin", read: readDevinUsage },
+  { harness: "stepcode", read: readStepCodeUsage },
 ];
 
 /** worker 专用：全量 reader 之外的持久游标增量路径（与全量 reader 同一解析体）。 */
@@ -89,6 +92,11 @@ const incrementalReaders: Array<{
     harness: "pidesktop",
     read: readPiDesktopUsage,
     incremental: readPiDesktopUsageIncremental,
+  },
+  {
+    harness: "stepcode",
+    read: readStepCodeUsage,
+    incremental: readStepCodeUsageIncremental,
   },
 ];
 
