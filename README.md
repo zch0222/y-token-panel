@@ -133,7 +133,7 @@ StepCode 数据源是其本地 session v3 JSONL：
 
 ## 本地用量快照与同步
 
-用量数据默认持久化到项目目录的 `.data/usage.sqlite`（该目录已被 Git 忽略），可通过 **USAGE_DB_PATH** 指定其他数据库文件。数据库保存归一化用量、来源状态、去重账本、后续增量游标和最后一次成功快照，不保存完整会话正文。当前 schema 为 v5，启动时通过事务自动迁移；未知版本、错误 application_id 或不完整 schema 会明确报错，不会删除原库重建。
+用量数据默认持久化到项目目录的 `.data/usage.sqlite`（该目录已被 Git 忽略），可通过 **USAGE_DB_PATH** 指定其他数据库文件。数据库保存归一化用量、来源状态、去重账本、后续增量游标和最后一次成功快照，不保存完整会话正文。当前 schema 为 v6，启动时通过事务自动迁移；未知版本、错误 application_id 或不完整 schema 会明确报错，不会删除原库重建。
 
 - `GET /api/usage` 只读取最后成功快照，不扫描原始会话日志；数据库为空时明确返回 `snapshotAvailable: false`。这是 M6 前的 legacy 响应（仍含全部 records，约 12.7MB），保留用于兼容，页面默认不再调用。
 - `GET /api/usage/query?range=&harness=&project=&provider=&model=&billing=` 在 SQLite 中聚合返回汇总卡片、趋势、各维度分组、下拉 facet 与来源状态（默认筛选约 4–50KB），带 `X-Usage-Revision` 头；非法参数返回 400。
@@ -147,7 +147,7 @@ StepCode 数据源是其本地 session v3 JSONL：
 
 - Next 主进程只处理 SQLite 查询与小结果响应；原始日志发现、解压和解析在一次性 `worker_threads` 中执行。同一进程内所有标签页和手动/自动同步共享一个 in-flight worker。
 - `usage_records` 是聚合与分页的事实来源；`usage_sources` 保存各来源摘要，`usage_dedup` 持久化全局去重账本，`session_log_sync` 保存文件游标、尾部指纹与 parser state，`usage_snapshots` 保存兼容 API 的最后成功响应。
-- schema v5 迁移在事务中执行，并校验 `application_id`。未知高版本、非本应用数据库或不完整 schema 会报错，不会删库重建。
+- schema v6 迁移在事务中执行，并校验 `application_id`；v5→v6 只新增云同步绑定、投影与 Outbox 表。未知高版本、非本应用数据库或不完整 schema 会报错，不会删库重建。
 - 未变化文件不读取正文；DSH/Claude/Qoder 按完整帧或完整行续读，CodeBuddy/WorkBuddy/KCode/Antigravity 对变化文件整读，Codex 额外持久化父时间线与 deferred 依赖状态。文件集变化、可检测的重写/截断或指纹失配会触发对应来源级重建。
 - 单个来源失败时保留其最后成功记录与游标，其他来源仍可提交；下一轮自动重试失败来源。整轮失败不会清空快照。
 - 需要强制重建单个来源时，先停止面板并备份数据库，再删除 `session_log_sync` 中该 Harness 的行，下次同步会全量重扫该来源。需要完全重置时，在停止面板后备份并移除 `.data/usage.sqlite` 及其 `-wal` / `-shm` 文件；不要直接删除无法识别版本的线上数据库来绕过迁移错误。
@@ -208,6 +208,60 @@ Base URL 命中已知供应商时自动识别模板，其余按所选模板查�
 - **Credits**：原始 credit 字段的合计，不是美元金额；缺失时显示为 —。
 - **成功率**：根据会话记录状态统计，不推测日志中没有的 HTTP 状态码或生成速度。
 - **首字时间（TTFT）**：请求发出到上游开始输出的等待。ZCode（`time_to_first_token_ms`）、KCode（`llmFirstTokenLatencyMs`）、Antigravity（原生库首字 Duration）、DSH（stream 最早分片时刻 − `step/start`）是各自本地记录的原生计时；Claude Code（`thinkingDurationMs` 推导，仅思考开头的回复）与 Codex（`item_completed.started_at_ms`，仅新版日志）按时间戳推算，展示带 ≈（起点含客户端组装请求的时间，系统性偏高）；CodeBuddy / WorkBuddy / Qoder / Pi Desktop 的本地会话没有首字计时，显示 —。分组行取中位数，精确口径优先、没有才回落估算口径。
+
+## 远程云同步（一阶段）
+
+本仓库同时包含一阶段远程中心化服务的实现（`cloud/`），设计与边界见 [docs/remote-token-platform-phase1-design.md](docs/remote-token-platform-phase1-design.md)。本地面板仍只展示本地数据，只在顶部账号入口新增“登录账号 / 云同步状态”。
+
+### 启动远程服务
+
+开发环境默认使用 PGlite（编译到 WASM 的 PostgreSQL，数据在 `.data/cloud/`），无需额外安装数据库：
+
+~~~bash
+npm run cloud:dev
+# 打开 http://127.0.0.1:4100
+~~~
+
+生产环境使用 PostgreSQL，并通过网关终止 TLS：
+
+~~~bash
+CLOUD_DATABASE_URL=postgres://user:pass@db:5432/ytp CLOUD_PUBLIC_ORIGIN=https://token.example.com CLOUD_HOST=0.0.0.0 CLOUD_PORT=4100 npm run cloud:start
+~~~
+
+常用环境变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `CLOUD_DATABASE_URL` | `pglite://.data/cloud` | `postgres://…` 或 `pglite://<目录>` |
+| `CLOUD_PUBLIC_ORIGIN` | `http://127.0.0.1:4100` | 设备确认页与 Cookie 的同源地址；非回环部署必须 HTTPS |
+| `CLOUD_HOST` / `CLOUD_PORT` | `127.0.0.1` / `4100` | 监听地址 |
+| `CLOUD_BASE_URL` | `http://127.0.0.1:4100` | 本地面板上报与登录使用的远程地址 |
+| `CLOUD_SYNC_ENABLED` | `true` | 设为 `false` 时本地面板不启动上报器，也不发起远程请求 |
+| `CLOUD_IDENTITY_PATH` | `.data/cloud/identity.json` | 安装身份与设备凭据文件（不进入用量库） |
+
+### 本地账号入口
+
+- 顶栏“登录账号”使用设备授权码流程：本地面板请求授权码并打开浏览器确认页，不在本地收集账号密码。
+- 登录后，扫描 worker 在提交规范化用量的同一 SQLite 事务里生成差异事件（Outbox），主进程上报器单并发按序上传；断网、重启、重复重试不会重复计数。
+- 本地数据库 v6 只新增 `cloud_bindings`、`cloud_record_projection`、`cloud_outbox`、`cloud_sync_state`，不清空既有 v5 用量事实；关闭云同步后本地功能完全可用。
+- 默认不上传项目名称、请求 ID、会话 ID、对话正文、路径或本地估算成本；项目显示名需要在网页设置里显式开启。
+- 设备凭据保存在仅当前用户可读的本地文件（Windows 额外尝试 `icacls` 限制 ACL），不会进入用量快照、日志、CSV 或前端响应；未使用系统钥匙串，状态里明确标记为降级存储。
+
+### 接口与实时刷新
+
+- 设备侧：`/v1/device-authorizations`、`/v1/device-authorizations/token`、`/v1/device-credentials/refresh`、`/v1/devices/heartbeat`、`/v1/usage/batches`、`/v1/devices/self/calibration*`。
+- 网页侧：`/v1/auth/*`、`/v1/me`、`/v1/devices`、`/v1/usage/summary|trend|breakdown|facets`、`/v1/usage/stream`（SSE）。
+- 在线网页收到账号 revision 变化后做 400ms 防抖并按当前筛选重查；SSE 断线自动重连，另带 5 秒服务端 revision 轮询与 15 秒网页轮询兜底。
+- 异常大规模删除或空快照不会由常规上报静默清空；服务端返回 `calibration_required`，本地面板显示“需要校准”，用户确认后走独立校准会话替换设备事实。
+
+### 验证
+
+~~~bash
+npx vitest run cloud/src/cloud.test.ts
+npx vitest run src/lib/cloud src/lib/usage-store-cloud.test.ts
+~~~
+
+云服务测试使用内存 PGlite，覆盖注册登录、设备授权、幂等批次、序号冲突、账号隔离、凭据轮换重放检测、批量删除防护与校准交换。
 
 ## 检查
 

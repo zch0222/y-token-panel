@@ -40,14 +40,19 @@ import {
   type UsageSyncStatus,
   type UsageView,
 } from "@/lib/usage";
+import { computeCloudDiff } from "@/lib/cloud/dto";
+import { getCloudDeviceSecret } from "@/lib/cloud/identity";
+import { CLOUD_TABLES_SQL, CloudSyncRepository } from "@/lib/cloud/store";
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 const APPLICATION_ID = 0x59545031; // "YTP1"，防止误打开其他应用的 SQLite 文件。
 const DEFAULT_DATABASE_PATH = path.join(".data", "usage.sqlite");
 const INTERRUPTED_SYNC_ERROR = "上次同步在服务重启时中断；已保留最后成功快照。";
 
 interface UsageStoreOptions {
   recoverInterruptedSync?: boolean;
+  /** 扫描 worker 用；默认从本地身份文件读取设备秘密。 */
+  cloudSecretProvider?: () => string | null;
 }
 
 interface StatusRow {
@@ -184,13 +189,19 @@ function validateUsageForStorage(usage: UsageResponse): void {
  */
 export class UsageStore {
   private readonly db: DatabaseSync;
+  private readonly cloudSecretProvider: () => string | null;
+  readonly cloudSync: CloudSyncRepository;
   readonly databasePath: string;
 
   constructor(
     databasePath: string,
-    { recoverInterruptedSync = true }: UsageStoreOptions = {},
+    {
+      recoverInterruptedSync = true,
+      cloudSecretProvider = getCloudDeviceSecret,
+    }: UsageStoreOptions = {},
   ) {
     this.databasePath = databasePath;
+    this.cloudSecretProvider = cloudSecretProvider;
     if (databasePath !== ":memory:") {
       mkdirSync(path.dirname(path.resolve(databasePath)), { recursive: true });
     }
@@ -206,6 +217,7 @@ export class UsageStore {
         this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
       }
       if (recoverInterruptedSync) this.recoverInterruptedSync();
+      this.cloudSync = new CloudSyncRepository(this.db);
       this.initializeModelPricing();
     } catch (error) {
       database?.close();
@@ -344,9 +356,32 @@ export class UsageStore {
         );
         this.db.exec("PRAGMA user_version = 5");
         this.db.exec("COMMIT");
+        version = 5;
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw new Error(`用量数据库迁移到 v5 失败，已回滚: ${errorMessage(error)}`, {
+          cause: error,
+        });
+      }
+    }
+
+    // v5 → v6：新增云同步绑定、投影、Outbox 与本地同步状态；只做 additive
+    // 迁移，不重建、不清空既有 v5 用量事实。
+    if (version === 5) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        this.db.exec(CLOUD_TABLES_SQL);
+        this.db.exec(
+          `INSERT INTO usage_schema_migrations (version, applied_at)
+           VALUES (6, ${Date.now()})
+           ON CONFLICT(version) DO NOTHING`,
+        );
+        this.db.exec("PRAGMA user_version = 6");
+        this.db.exec("COMMIT");
+        version = 6;
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw new Error(`用量数据库迁移到 v6 失败，已回滚: ${errorMessage(error)}`, {
           cause: error,
         });
       }
@@ -485,6 +520,7 @@ export class UsageStore {
         PRAGMA application_id = ${APPLICATION_ID};
         PRAGMA user_version = ${SCHEMA_VERSION};
       `);
+      this.db.exec(CLOUD_TABLES_SQL);
       this.validateSchema();
       this.db.exec("COMMIT");
     } catch (error) {
@@ -522,6 +558,23 @@ export class UsageStore {
       usage_sync_state: [
         "id", "phase", "revision", "has_snapshot", "started_at", "synced_at",
         "duration_ms", "error", "record_count",
+      ],
+      cloud_bindings: [
+        "account_id", "installation_id", "device_id", "stream_id", "next_seq",
+        "last_ack_seq", "status", "account_email", "account_name", "device_name",
+        "upload_project", "calibration_id", "created_at", "updated_at",
+      ],
+      cloud_meta: ["id", "active_account_id"],
+      cloud_record_projection: [
+        "stream_id", "harness", "record_key", "payload_hash", "occurred_at", "updated_at",
+      ],
+      cloud_outbox: [
+        "stream_id", "seq", "op", "harness", "record_key", "payload_json",
+        "payload_hash", "created_at",
+      ],
+      cloud_sync_state: [
+        "stream_id", "last_success_at", "last_error", "retry_at", "pending_count",
+        "updated_at",
       ],
     };
     for (const [table, required] of Object.entries(requiredColumns)) {
@@ -828,6 +881,11 @@ export class UsageStore {
     return toStatus(this.statusRow());
   }
 
+  /** 心跳与本地状态展示用的最后成功提交时间。 */
+  getUsageSyncedAt(): number | null {
+    return this.statusRow().synced_at;
+  }
+
   getSnapshotDocument(): { json: string; revision: number } | null {
     const row = this.db
       .prepare("SELECT response_json, revision FROM usage_snapshots WHERE id = 1")
@@ -1085,6 +1143,9 @@ export class UsageStore {
             source.sourceAvailable ? 1 : 0,
           );
         }
+
+        // 云同步差异必须与规范化快照同一事务提交：本地成功但没进队列的情况不可发生。
+        this.enqueueCloudDiff(usage.records, now);
       }
 
       for (const incremental of incrementals) {
@@ -1159,9 +1220,90 @@ export class UsageStore {
     }
   }
 
+  /**
+   * 登录、重新激活或设置变化后，用当前本地规范化快照与该账号已有投影做一次
+   * 差异补报；投影为空时等价于全量首报。
+   */
+  initializeCloudProjection(
+    accountId: string,
+    now = Date.now(),
+  ): { upserts: number; deletes: number } {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const binding = this.cloudSync.getBinding(accountId);
+      if (!binding || binding.status !== "active") {
+        this.db.exec("COMMIT");
+        return { upserts: 0, deletes: 0 };
+      }
+      const secret = this.cloudSecretProvider();
+      if (secret === null) {
+        this.cloudSync.setBindingStatus(accountId, "needs_reauth", now);
+        this.db.exec("COMMIT");
+        return { upserts: 0, deletes: 0 };
+      }
+      const records = this.readNormalizedRecords();
+      const projection = this.cloudSync.getProjection(binding.streamId);
+      const diff = computeCloudDiff(records, projection, secret, binding.uploadProject);
+      const result = this.cloudSync.enqueueEvents(
+        binding,
+        [...diff.upserts, ...diff.deletes],
+        now,
+      );
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** 校准：丢弃旧流队列/投影，切到服务端新建的空流，并把完整快照排入新流。 */
+  resetForCalibration(
+    accountId: string,
+    streamId: string,
+    calibrationId: string,
+    now = Date.now(),
+  ): { upserts: number; deletes: number } {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const binding = this.cloudSync.prepareCalibration(accountId, streamId, calibrationId, now);
+      const secret = this.cloudSecretProvider();
+      if (secret === null) {
+        this.cloudSync.setBindingStatus(accountId, "needs_reauth", now);
+        this.db.exec("COMMIT");
+        return { upserts: 0, deletes: 0 };
+      }
+      const records = this.readNormalizedRecords();
+      const diff = computeCloudDiff(records, new Map(), secret, binding.uploadProject);
+      const result = this.cloudSync.enqueueEvents(
+        binding,
+        [...diff.upserts, ...diff.deletes],
+        now,
+      );
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private enqueueCloudDiff(records: UsageRecord[], now: number): void {
+    const binding = this.cloudSync.getActiveBinding();
+    if (!binding || binding.status !== "active") return;
+    const secret = this.cloudSecretProvider();
+    if (secret === null) {
+      // 身份文件被删除或不可读时不阻塞本地扫描，只把绑定标记为需要重新登录。
+      this.cloudSync.setBindingStatus(binding.accountId, "needs_reauth", now);
+      return;
+    }
+    const projection = this.cloudSync.getProjection(binding.streamId);
+    const diff = computeCloudDiff(records, projection, secret, binding.uploadProject);
+    this.cloudSync.enqueueEvents(binding, [...diff.upserts, ...diff.deletes], now);
+  }
+
   /** 供一致性与迁移测试及增量 reader 使用；GET 热路径直接读取预序列化快照。 */
-  readNormalizedRecords(harness?: HarnessId): UsageRecord[] {
-    const rows = (harness
+  readNormalizedRecords(harness?: HarnessId): UsageRecord[] {    const rows = (harness
       ? this.db
           .prepare("SELECT * FROM usage_records WHERE harness = ? ORDER BY timestamp_ms DESC, id ASC")
           .all(harness)

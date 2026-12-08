@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import { getUsageStore } from "@/lib/usage-store";
 import { requestUsageSync } from "@/lib/usage-sync";
+import { getCloudRuntime } from "@/lib/cloud/runtime";
 import { HARNESS_OPTIONS, type HarnessId } from "@/lib/usage";
 
 function errorMessage(error: unknown): string {
@@ -52,6 +53,12 @@ export async function POST(request: Request) {
     const harness = await parseHarnessScope(request);
     const result = await requestUsageSync(harness);
     const sync = getUsageStore().getStatus();
+    // 本地提交后立即触发一次云同步 flush；失败不影响本地同步结果。
+    try {
+      getCloudRuntime().uploader.requestFlush();
+    } catch (cloudError) {
+      console.error("Failed to trigger cloud flush", cloudError);
+    }
     return Response.json({ ...result, sync }, {
       headers: {
         "Cache-Control": "no-store",

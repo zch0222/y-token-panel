@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Y Token 云端用量</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css?v=1" />
+  </head>
+  <body>
+    <header class="topbar" id="topbar" hidden>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">Y</span>
+        <div>
+          <div class="brand-title">Y TOKEN</div>
+          <div class="brand-subtitle">云端用量</div>
+        </div>
+      </div>
+      <nav class="nav" aria-label="主导航">
+        <button type="button" class="nav-link" data-route="#/overview">用量概览</button>
+        <button type="button" class="nav-link" data-route="#/devices">设备</button>
+        <button type="button" class="nav-link" data-route="#/settings">设置</button>
+      </nav>
+      <div class="account">
+        <span class="account-email" id="account-email"></span>
+        <button type="button" class="button ghost" id="logout-button">退出</button>
+      </div>
+    </header>
+
+    <main id="app" class="app" aria-live="polite">
+      <div class="loading">正在加载…</div>
+    </main>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+    <script type="module" src="/app.js?v=1"></script>
+  </body>
+</html>

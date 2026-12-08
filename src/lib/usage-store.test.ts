@@ -381,7 +381,7 @@ describe("UsageStore", () => {
     });
   });
 
-  it("schema v1 升级 v5 时补外键索引、加 first_token_ms 且保留快照与记录", () => {
+  it("schema v1 升级 v6 时补外键索引、加 first_token_ms 且保留快照与记录", () => {
     const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
     const first = openStore(databasePath);
     first.markSyncStarted(100);
@@ -402,7 +402,7 @@ describe("UsageStore", () => {
     expect(migrated.getSnapshotJson()).toBe(lastSuccess);
     expect(migrated.readNormalizedRecords()).toEqual(usage().records);
     const verify = new DatabaseSync(databasePath, { readOnly: true });
-    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     expect(
       verify.prepare("SELECT name FROM sqlite_master WHERE name = 'idx_usage_dedup_record_row_id'").get(),
     ).toEqual({ name: "idx_usage_dedup_record_row_id" });
@@ -414,11 +414,12 @@ describe("UsageStore", () => {
       { version: 3 },
       { version: 4 },
       { version: 5 },
+      { version: 6 },
     ]);
     verify.close();
   });
 
-  it("schema v2 升级 v5 时加 first_token_ms 并清空增量游标", () => {
+  it("schema v2 升级 v6 时加 first_token_ms 并清空增量游标", () => {
     const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
     const first = openStore(databasePath);
     first.markSyncStarted(100);
@@ -439,7 +440,7 @@ describe("UsageStore", () => {
 
     const migrated = openStore(databasePath);
     const verify = new DatabaseSync(databasePath, { readOnly: true });
-    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     expect(
       verify.prepare("SELECT name FROM pragma_table_info('usage_records') WHERE name = 'first_token_ms'").get(),
     ).toEqual({ name: "first_token_ms" });
@@ -449,7 +450,7 @@ describe("UsageStore", () => {
     migrated.close();
   });
 
-  it("schema v3 升级 v5 时清 kcode 游标；v5 另清 claude/devin 以重扫 1h 缓存字段", () => {
+  it("schema v3 升级 v6 时清 kcode 游标；v5 另清 claude/devin 以重扫 1h 缓存字段", () => {
     const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
     const first = openStore(databasePath);
     first.markSyncStarted(100);
@@ -472,14 +473,14 @@ describe("UsageStore", () => {
 
     const migrated = openStore(databasePath);
     const verify = new DatabaseSync(databasePath, { readOnly: true });
-    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     // kcode 解析的第三方 provider 归属变更需要重读 wire 文件；claude 不受影响。
     expect(
       verify.prepare("SELECT harness FROM session_log_sync ORDER BY harness").all(),
     ).toEqual([]);
     expect(
       verify.prepare("SELECT version FROM usage_schema_migrations ORDER BY version").all(),
-    ).toEqual([{ version: 3 }, { version: 4 }, { version: 5 }]);
+    ).toEqual([{ version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }]);
     verify.close();
     migrated.close();
   });

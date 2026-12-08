@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { BalanceView } from "@/components/dashboard/balance-view";
+import { CloudAccountButton } from "@/components/dashboard/cloud-account";
 import { PricingView } from "@/components/dashboard/pricing-view";
 import { CreditBreakdown } from "@/components/dashboard/credit-breakdown";
 import { CustomRangePicker } from "@/components/dashboard/custom-range-picker";
@@ -483,6 +484,7 @@ export function UsageDashboard() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            <CloudAccountButton />
             <InstallAppButton />
             <Button
               type="button"
