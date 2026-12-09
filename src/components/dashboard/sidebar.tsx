@@ -13,6 +13,8 @@ import {
   PanelLeftOpen,
   Wallet,
   Tags,
+  Wrench,
+  type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,7 +40,8 @@ export type DashboardView =
   | "projects"
   | "harnesses"
   | "pricing"
-  | "balance";
+  | "balance"
+  | "kcode";
 
 interface SidebarProps {
   view: DashboardView;
@@ -60,36 +63,54 @@ const navigation = [
   { id: "balance" as const, label: "余额查询", icon: Wallet },
 ];
 
+// 「Harness 管理」分组：每个受管 harness 一项，后续新 harness 在此追加。
+const harnessNavigation = [
+  { id: "kcode" as const, label: "Kimi Code", icon: Wrench },
+];
+
 function NavigationList({
   view,
   collapsed = false,
   onViewChange,
 }: Pick<SidebarProps, "view" | "onViewChange"> & { collapsed?: boolean }) {
+  const renderItem = (
+    item: { id: DashboardView; label: string; icon: LucideIcon },
+  ) => {
+    const Icon = item.icon;
+    const active = view === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        title={collapsed ? item.label : undefined}
+        aria-current={active ? "page" : undefined}
+        onClick={() => onViewChange(item.id)}
+        className={cn(
+          "flex h-10 w-full items-center rounded-lg text-sm transition-colors",
+          collapsed ? "justify-center" : "gap-3 px-3",
+          active
+            ? "bg-secondary font-medium text-foreground"
+            : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+        )}
+      >
+        <Icon className={cn("size-[17px]", active && "text-primary")} />
+        {!collapsed && <span>{item.label}</span>}
+      </button>
+    );
+  };
   return (
     <nav className="space-y-1" aria-label="主导航">
-      {navigation.map((item) => {
-        const Icon = item.icon;
-        const active = view === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            title={collapsed ? item.label : undefined}
-            aria-current={active ? "page" : undefined}
-            onClick={() => onViewChange(item.id)}
-            className={cn(
-              "flex h-10 w-full items-center rounded-lg text-sm transition-colors",
-              collapsed ? "justify-center" : "gap-3 px-3",
-              active
-                ? "bg-secondary font-medium text-foreground"
-                : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-            )}
-          >
-            <Icon className={cn("size-[17px]", active && "text-primary")} />
-            {!collapsed && <span>{item.label}</span>}
-          </button>
-        );
-      })}
+      {navigation.map(renderItem)}
+      <div className="pt-3">
+        {collapsed ? (
+          <div className="mx-2 mb-1 border-t border-border/60" />
+        ) : (
+          <div className="mb-1 px-3 text-[11px] font-medium tracking-wider text-muted-foreground/70">
+            Harness 管理
+          </div>
+        )}
+        {harnessNavigation.map(renderItem)}
+      </div>
     </nav>
   );
 }
