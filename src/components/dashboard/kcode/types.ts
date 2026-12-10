@@ -1,6 +1,26 @@
+import {
+  KCODE_PRESET_FIELD_LABELS,
+  KCODE_PRESET_MANAGED_KEYS,
+  kcodeModelFieldsFromPreset,
+  presetInputFromKcodeModel,
+  type KcodePresetField,
+} from "@/lib/harness-config/kcode-preset-adapter";
+import {
+  modelPresetModeOf,
+  resolveModelPreset,
+  type ModelPreset,
+  type ModelPresetBinding,
+  type ModelPresetInput,
+  type ModelPresetMatch,
+  type ModelPresetMode,
+} from "@/lib/harness-config/model-presets";
+
 export type TomlValue = {
   [key: string]: unknown;
 };
+
+/** 一个供应商名下各模型的预设绑定：alias → 绑定；没出现的模型 = 自动匹配。 */
+export type ModelBindings = Record<string, ModelPresetBinding>;
 
 export interface ProviderView {
   id: string;
@@ -17,6 +37,8 @@ export interface KcodeView {
   providers: ProviderView[];
   thinking?: TomlValue;
   secondaryModel?: TomlValue;
+  /** 供应商键 → 模型别名 → 预设绑定。 */
+  modelBindings?: Record<string, ModelBindings>;
   readError?: string;
 }
 
@@ -164,6 +186,12 @@ export interface ModelDraft {
   defaultEffort: string;
   offEffort: string;
   protocol: string;
+  /** 预设匹配方式：auto 按模型名称自动匹配；manual 手动指定 presetId；none 不使用。 */
+  presetMode: ModelPresetMode;
+  /** presetMode = manual 时选中的预设。 */
+  presetId?: string;
+  /** 受管字段当前是由哪个预设自动套用的；只在本次编辑会话内有意义，不落盘。 */
+  autoAppliedPresetId?: string;
 }
 
 let uidCounter = 0;
@@ -199,7 +227,11 @@ export function providerDraftFrom(existing: ProviderView | null): ProviderDraft 
   };
 }
 
-export function modelDraftFrom(key: string, node: TomlValue): ModelDraft {
+export function modelDraftFrom(
+  key: string,
+  node: TomlValue,
+  binding?: ModelPresetBinding,
+): ModelDraft {
   return {
     uid: `existing:${key}`,
     key,
@@ -215,6 +247,8 @@ export function modelDraftFrom(key: string, node: TomlValue): ModelDraft {
     defaultEffort: str(node.default_effort),
     offEffort: str(node.off_effort),
     protocol: str(node.protocol),
+    presetMode: modelPresetModeOf(binding),
+    ...(binding?.mode === "manual" ? { presetId: binding.presetId } : {}),
   };
 }
 
@@ -234,6 +268,7 @@ export function emptyModelDraft(providerId: string): ModelDraft {
     defaultEffort: "",
     offEffort: "",
     protocol: "",
+    presetMode: "auto",
   };
 }
 
@@ -255,6 +290,10 @@ export function duplicateModelDraft(
     autoKey: false,
     capabilities: [...source.capabilities],
     supportEfforts: [...source.supportEfforts],
+    // 复制出来的是另一条模型：预设关联不跟着带过去，回到按名称匹配。
+    presetMode: "auto",
+    presetId: undefined,
+    autoAppliedPresetId: undefined,
   };
 }
 
@@ -342,6 +381,184 @@ export function serializeDraftSnapshot(
       defaultEffort: m.defaultEffort,
       offEffort: m.offEffort,
       protocol: m.protocol,
+      // 匹配方式随保存落盘（手动选择 / 不使用），所以改它也算未保存修改。
+      presetMode: m.presetMode,
+      presetId: m.presetId,
     })),
   });
+}
+
+// ── 模型预设：匹配、套用与绑定 ────────────────────────────────
+
+export interface ResolvedDraftPreset {
+  preset: ModelPreset;
+  /** auto 模式下命中的规则与比对名，用来解释「为什么是它」。 */
+  match?: ModelPresetMatch;
+}
+
+/**
+ * 模型当前对应的预设：manual 取选中的那个，auto 按真实模型 ID 匹配，none 没有。
+ * 手动选中的预设已被删除时返回 null，页面按「未匹配」处理。
+ */
+export function resolveDraftPreset(
+  draft: ModelDraft,
+  presets: readonly ModelPreset[],
+): ResolvedDraftPreset | null {
+  if (draft.presetMode === "none") return null;
+  if (draft.presetMode === "manual") {
+    const preset = presets.find((item) => item.id === draft.presetId);
+    return preset === undefined ? null : { preset };
+  }
+  const match = resolveModelPreset(presets, draft.model);
+  return match === null ? null : { preset: match.preset, match };
+}
+
+function bindingOf(draft: ModelDraft): ModelPresetBinding | undefined {
+  if (draft.presetMode === "manual" && draft.presetId !== undefined) {
+    return { mode: "manual", presetId: draft.presetId };
+  }
+  return draft.presetMode === "none" ? { mode: "none" } : undefined;
+}
+
+/** 预设值之间的比较；能力词与档位是一组开关，不关心书写顺序。 */
+function presetValueEqual(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item) => b.includes(item));
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** 受管字段里除预设驱动的那些之外的内容（harness 专属字段）原样留作底稿。 */
+function passthroughBase(draft: ModelDraft): TomlValue {
+  const base: TomlValue = { ...(draft.original ?? {}) };
+  for (const key of KCODE_PRESET_MANAGED_KEYS) delete base[key];
+  return base;
+}
+
+function rebuildDraft(
+  draft: ModelDraft,
+  node: TomlValue,
+  extra: Pick<ModelDraft, "autoAppliedPresetId">,
+): ModelDraft {
+  return {
+    ...modelDraftFrom(draft.key, node, bindingOf(draft)),
+    // original 始终是磁盘上的那条：它标记「新模型 / 已有模型」，也是未保存判断的底稿。
+    // 不能被套用预设后的内容顶掉，否则新模型会被当成已有模型（别名锁死、不再自动填充）。
+    original: draft.original,
+    uid: draft.uid,
+    autoKey: draft.autoKey,
+    ...extra,
+  };
+}
+
+let untouchedNode: TomlValue | undefined;
+
+/** 新模型在受管字段上的初始值（与「添加模型」给出的默认值一致）。 */
+function untouchedManagedNode(): TomlValue {
+  if (untouchedNode === undefined) {
+    untouchedNode = modelDraftToNode(emptyModelDraft(""));
+  }
+  return untouchedNode;
+}
+
+/** 新模型还停在初始值上：此时输入模型 ID 才允许自动套用预设。 */
+export function modelDraftIsUntouched(draft: ModelDraft): boolean {
+  const current = modelDraftToNode(draft);
+  const untouched = untouchedManagedNode();
+  return KCODE_PRESET_MANAGED_KEYS.every((key) =>
+    presetValueEqual(current[key], untouched[key]),
+  );
+}
+
+/**
+ * 把预设写进模型草稿里由它驱动的字段。别名键、真实模型 ID、预设匹配方式
+ * 与 harness 专属字段都不动；调用方保存草稿时照常走原来的接口。
+ */
+export function applyPresetToModelDraft(
+  draft: ModelDraft,
+  preset: ModelPreset,
+): ModelDraft {
+  return rebuildDraft(
+    draft,
+    {
+      ...passthroughBase(draft),
+      ...kcodeModelFieldsFromPreset(preset, draft.model),
+      model: draft.model.trim(),
+    },
+    { autoAppliedPresetId: preset.id },
+  );
+}
+
+/**
+ * 撤销套用：受管字段恢复成这条模型自己的底稿——已有模型是磁盘上的值，
+ * 新模型是初始值；别名键与模型 ID 保留。
+ */
+export function resetPresetFields(draft: ModelDraft): ModelDraft {
+  return rebuildDraft(
+    draft,
+    {
+      ...passthroughBase(draft),
+      ...(draft.original ?? untouchedManagedNode()),
+      model: draft.model.trim(),
+    },
+    { autoAppliedPresetId: undefined },
+  );
+}
+
+/** 当前草稿与预设不一致的字段（中文标签）；空数组 = 一致。 */
+export function modelDraftPresetDiff(
+  draft: ModelDraft,
+  preset: ModelPreset,
+): string[] {
+  const target = kcodeModelFieldsFromPreset(preset, draft.model);
+  const current = modelDraftToNode(draft);
+  const labels: string[] = [];
+  for (const key of new Set([...KCODE_PRESET_MANAGED_KEYS, ...Object.keys(target)])) {
+    if (!presetValueEqual(current[key], target[key])) {
+      labels.push(
+        KCODE_PRESET_FIELD_LABELS[key as KcodePresetField] ?? key,
+      );
+    }
+  }
+  return labels;
+}
+
+/** 由一批模型草稿得出某个供应商的预设绑定表；auto 是缺省值，不需要落盘。 */
+export function modelBindingsFromDrafts(
+  models: readonly ModelDraft[],
+): ModelBindings {
+  const bindings: ModelBindings = {};
+  for (const model of models) {
+    const binding = bindingOf(model);
+    const key = model.key.trim();
+    if (binding !== undefined && key !== "") bindings[key] = binding;
+  }
+  return bindings;
+}
+
+export function modelBindingsEqual(a: ModelBindings, b: ModelBindings): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  return (
+    aKeys.length === bKeys.length &&
+    aKeys.every(
+      (key) =>
+        Object.prototype.hasOwnProperty.call(b, key) &&
+        JSON.stringify(a[key]) === JSON.stringify(b[key]),
+    )
+  );
+}
+
+/** 把当前模型草稿收拢成一条预设入参（「存为预设」）；真实模型 ID 作为名称兜底与匹配规则。 */
+export function presetInputFromModelDraft(
+  draft: ModelDraft,
+): ModelPresetInput | null {
+  const modelId = draft.model.trim();
+  if (modelId === "") return null;
+  return presetInputFromKcodeModel(modelId, modelDraftToNode(draft));
+}
+
+/** Kimi Code 里新模型的别名习惯：`<供应商键>/<模型 ID>`；官方订阅节点固定用 `kimi-code/` 前缀。 */
+export function defaultKcodeModelAlias(providerId: string, modelId: string): string {
+  return `${providerId === "managed:kimi-code" ? "kimi-code" : providerId}/${modelId.trim()}`;
 }

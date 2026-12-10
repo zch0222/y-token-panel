@@ -33,6 +33,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { BalanceView } from "@/components/dashboard/balance-view";
 import { CloudAccountButton } from "@/components/dashboard/cloud-account";
 import { KcodeConfigView } from "@/components/dashboard/kcode-config-view";
+import { ModelPresetsView } from "@/components/dashboard/model-presets-view";
 import { PricingView } from "@/components/dashboard/pricing-view";
 import { CreditBreakdown } from "@/components/dashboard/credit-breakdown";
 import { CustomRangePicker } from "@/components/dashboard/custom-range-picker";
@@ -223,6 +224,7 @@ const viewTitles: Record<DashboardView, { title: string; subtitle: string }> = {
   harnesses: { title: "Harness 对比", subtitle: "比较不同 AI Harness 的请求与消耗" },
   pricing: { title: "模型价格", subtitle: "维护本地价格目录并同步 models.dev" },
   balance: { title: "余额查询", subtitle: "查询供应商账户余额与额度，内置限流保护" },
+  presets: { title: "模型预设", subtitle: "维护各模型的通用配置，在 Harness 的模型配置里按名称或手动匹配" },
   kcode: { title: "Kimi Code 配置", subtitle: "管理 ~/.kimi-code/config.toml 的供应商、模型与思考设置" },
 };
 
@@ -529,8 +531,10 @@ export function UsageDashboard() {
             <BalanceView />
           ) : viewName === "pricing" ? (
             <PricingView />
+          ) : viewName === "presets" ? (
+            <ModelPresetsView />
           ) : viewName === "kcode" ? (
-            <KcodeConfigView />
+            <KcodeConfigView onOpenPresets={() => changeView("presets")} />
           ) : (
           <>
           <HarnessSwitcher

@@ -38,23 +38,30 @@ import {
   emptyModelDraft,
   fieldInputClass,
   kcodeApi,
+  modelBindingsEqual,
+  modelBindingsFromDrafts,
   modelDraftFrom,
   modelDraftToNode,
+  presetInputFromModelDraft,
   PROVIDER_TYPES,
   providerDraftFrom,
   serializeDraftSnapshot,
   str,
   type CredentialMode,
   type KcodeView,
+  type ModelBindings,
   type ModelDraft,
   type ProviderDraft,
   type ProviderView,
   type TomlValue,
 } from "@/components/dashboard/kcode/types";
+import type { ModelPreset } from "@/lib/harness-config/model-presets";
 
 interface ProviderWorkbenchProps {
   existing: ProviderView | null; // null = 新建模式
   view: KcodeView;
+  /** 模型预设库：模型行按名称匹配或手动选择预设时用。 */
+  presets: ModelPreset[];
   pendingSwitchLabel: string | null;
   onConfirmSwitch: () => void;
   onCancelSwitch: () => void;
@@ -64,11 +71,15 @@ interface ProviderWorkbenchProps {
   onDeleted: (deletedId: string) => void;
   onSwitchedProvider: (notice: string) => void;
   onChangedDefaultModel: (notice: string) => void;
+  /** 预设库发生变化（「存为预设」之后），父组件据此重新拉取预设。 */
+  onPresetsChanged: (notice: string) => void;
+  onOpenPresets: () => void;
 }
 
 export function ProviderWorkbench({
   existing,
   view,
+  presets,
   pendingSwitchLabel,
   onConfirmSwitch,
   onCancelSwitch,
@@ -78,10 +89,17 @@ export function ProviderWorkbench({
   onDeleted,
   onSwitchedProvider,
   onChangedDefaultModel,
+  onPresetsChanged,
+  onOpenPresets,
 }: ProviderWorkbenchProps) {
   const creating = existing === null;
   const locked = existing?.official === true;
   const isActive = existing !== null && view.currentProvider === existing.id;
+  // 该供应商已保存的预设绑定；没记录的模型即按名称自动匹配。
+  const modelBindings = useMemo<ModelBindings>(
+    () => (existing === null ? {} : (view.modelBindings?.[existing.id] ?? {})),
+    [existing, view.modelBindings],
+  );
 
   const initialDraft = useMemo(() => providerDraftFrom(existing), [existing]);
   const initialModels = useMemo<ModelDraft[]>(
@@ -89,9 +107,9 @@ export function ProviderWorkbench({
       existing === null
         ? [emptyModelDraft("")]
         : Object.entries(existing.models).map(([key, node]) =>
-            modelDraftFrom(key, node),
+            modelDraftFrom(key, node, modelBindings[key]),
           ),
-    [existing],
+    [existing, modelBindings],
   );
   const initialSnapshot = useMemo(
     () => serializeDraftSnapshot(initialDraft, initialModels),
@@ -231,10 +249,25 @@ export function ProviderWorkbench({
           ),
         },
       );
-      onSaved(
-        trimmedId,
-        creating ? `已创建供应商 ${trimmedId}` : `已保存 ${trimmedId}`,
-      );
+      let notice = creating
+        ? `已创建供应商 ${trimmedId}`
+        : `已保存 ${trimmedId}`;
+      // 预设绑定（手动选择 / 不使用）跟着模型一起保存：整体替换该供应商名下的绑定表。
+      // 模型配置此时已经落盘，所以绑定失败只提示、不回滚。
+      const nextBindings = modelBindingsFromDrafts(models);
+      if (!modelBindingsEqual(nextBindings, modelBindings)) {
+        try {
+          await kcodeApi(
+            `/api/harness/kcode/providers/${encodeURIComponent(trimmedId)}/model-bindings`,
+            { method: "PUT", body: JSON.stringify({ bindings: nextBindings }) },
+          );
+        } catch (cause) {
+          notice = `${notice}，但预设绑定未能保存：${
+            cause instanceof Error ? cause.message : "未知错误"
+          }`;
+        }
+      }
+      onSaved(trimmedId, notice);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "保存失败");
     } finally {
@@ -244,6 +277,7 @@ export function ProviderWorkbench({
     creating,
     draft,
     existing,
+    modelBindings,
     models,
     onSaved,
     otherProviderModelKeys,
@@ -319,6 +353,32 @@ export function ProviderWorkbench({
     setModels((prev) => [...prev, fresh]);
     setExpandedUids((prev) => new Set(prev).add(fresh.uid));
     setModelSearch("");
+  };
+
+  /**
+   * 把一条模型的当前配置存成预设（用草稿值，不必先保存）。新预设的匹配规则就是
+   * 模型 ID 本身，所以存完这条模型立刻能按名称匹配到它。
+   */
+  const handleSaveAsPreset = async (model: ModelDraft) => {
+    const input = presetInputFromModelDraft(model);
+    if (input === null) {
+      setError("请先填写真实模型 ID，再存为预设");
+      setExpandedUids((prev) => new Set(prev).add(model.uid));
+      return;
+    }
+    setBusyAction(`save-preset:${model.uid}`);
+    setError(null);
+    try {
+      const payload = await kcodeApi<{ preset: ModelPreset }>(
+        "/api/harness/model-presets",
+        { method: "POST", body: JSON.stringify(input) },
+      );
+      onPresetsChanged(`已存为模型预设「${payload.preset.name}」`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "存为预设失败");
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const toggleExpand = (uid: string) => {
@@ -881,6 +941,7 @@ export function ProviderWorkbench({
                   key={model.uid}
                   draft={model}
                   providerId={draft.id}
+                  presets={presets}
                   expanded={expandedUids.has(model.uid)}
                   onToggleExpand={() => toggleExpand(model.uid)}
                   usedKeys={siblingKeys}
@@ -925,6 +986,9 @@ export function ProviderWorkbench({
                       ? () => void handleSetDefaultModel(trimmedKey)
                       : undefined
                   }
+                  onSaveAsPreset={() => void handleSaveAsPreset(model)}
+                  savingPreset={busyAction === `save-preset:${model.uid}`}
+                  onOpenPresets={onOpenPresets}
                 />
               );
             })}

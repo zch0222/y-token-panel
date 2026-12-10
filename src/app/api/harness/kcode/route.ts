@@ -4,9 +4,9 @@ import {
   readKcodeConfigView,
   setKcodeDefaultModel,
   updateKcodeSettings,
-  type KcodeConfigView,
 } from "@/lib/harness-config/kcode";
 import type { TomlValue } from "@/lib/harness-config/kcode-toml";
+import { readModelPresetBindings } from "@/lib/harness-config/model-presets-store";
 
 function kcodeError(error: unknown) {
   if (error instanceof KcodeConfigError) {
@@ -20,14 +20,23 @@ function isPlainObject(value: unknown): value is TomlValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Kimi Code（kcode）本地配置视图：providers/models/thinking/secondary_model。 */
+/**
+ * Kimi Code（kcode）本地配置视图：providers/models/thinking/secondary_model，
+ * 外加各供应商下模型的预设绑定（modelBindings；没出现的模型 = 按名称自动匹配）。
+ */
 export async function GET() {
   await connection();
   try {
-    const view: KcodeConfigView = await readKcodeConfigView();
-    return NextResponse.json(view, {
-      headers: { "Cache-Control": "no-store" },
-    });
+    const [view, modelBindings] = await Promise.all([
+      readKcodeConfigView(),
+      readModelPresetBindings("kcode"),
+    ]);
+    return NextResponse.json(
+      { ...view, modelBindings },
+      {
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
   } catch (error) {
     return kcodeError(error);
   }

@@ -5,6 +5,7 @@ import {
   saveKcodeProvider,
   type KcodeProviderConfig,
 } from "@/lib/harness-config/kcode";
+import { deleteModelPresetBindingsScope } from "@/lib/harness-config/model-presets-store";
 
 function isPlainObject(value: unknown): value is KcodeProviderConfig["provider"] {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -58,6 +59,13 @@ export async function DELETE(
   const { id } = await ctx.params;
   try {
     await removeKcodeProvider(decodeURIComponent(id));
+    // 供应商没了，它名下模型的预设绑定也不该留着。
+    try {
+      await deleteModelPresetBindingsScope("kcode", id);
+    } catch (cleanupError) {
+      // 绑定只是辅助信息：清理失败不该让「供应商已删除」看起来像失败。
+      console.error("Failed to clean model preset bindings", cleanupError);
+    }
     return NextResponse.json(
       { removed: true },
       { headers: { "Cache-Control": "no-store" } },

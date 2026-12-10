@@ -1,6 +1,7 @@
 import "server-only";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { writeFileAtomic } from "@/lib/atomic-file";
 import { maskApiKey } from "@/lib/balance";
 import { kcodeRoot } from "@/lib/kcode";
 import {
@@ -464,18 +465,6 @@ async function mutateKcodeConfig(
   await task;
 }
 
-async function writeFileAtomic(filePath: string, content: string) {
-  const temp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    await mkdir(path.dirname(filePath), { recursive: true });
-    await writeFile(temp, content, { encoding: "utf8", mode: 0o600 });
-    await rename(temp, filePath);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
-}
-
 // ── 对外操作 ─────────────────────────────────────────────────
 
 /**
@@ -521,6 +510,38 @@ export async function saveKcodeProvider(
 export async function removeKcodeProvider(id: string): Promise<void> {
   await mutateKcodeConfig((before) => {
     const after = applyProvider(before, id, undefined, false);
+    return tomlDocsEqual(before, after) ? undefined : after;
+  });
+}
+
+/**
+ * 在供应商名下新增或覆盖一个模型（预设「直接写入」入口用），键已存在即整条替换。
+ * 连接字段一律沿用磁盘上的存储值 —— 调用方只需要给出 models.<alias> 的内容。
+ */
+export async function upsertKcodeModel(
+  providerId: string,
+  key: string,
+  model: TomlValue,
+): Promise<void> {
+  await mutateKcodeConfig((before) => {
+    const providers = tableOf(before.providers);
+    const stored = isTableOrUndefined(providers[providerId]);
+    if (stored === undefined) {
+      throw new KcodeConfigError(400, `Unknown Kimi Code provider '${providerId}'`);
+    }
+    const models = tableOf(before.models);
+    const owned: Record<string, TomlValue> = {};
+    for (const [alias, node] of Object.entries(models)) {
+      const parsed = tableOf(node);
+      if (parsed.provider === providerId) owned[alias] = parsed;
+    }
+    owned[key] = model;
+    const after = applyProvider(
+      before,
+      providerId,
+      { provider: stored, models: owned },
+      false,
+    );
     return tomlDocsEqual(before, after) ? undefined : after;
   });
 }

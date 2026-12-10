@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookMarked,
   Check,
   CircleAlert,
   Copy,
@@ -23,18 +24,27 @@ import {
   str,
   type KcodeView,
 } from "@/components/dashboard/kcode/types";
+import type { ModelPreset } from "@/lib/harness-config/model-presets";
 
 /**
  * Kimi Code（kcode）本地配置工作台：主从分栏 + 纯内联编辑（无弹窗）。
  * 读写 /api/harness/kcode，字段与 ~/.kimi-code/config.toml 一一对应。
+ * 模型行可按名称或手动匹配「模型预设」库（/api/harness/model-presets）。
  */
 
 type SelectionTarget =
   | { kind: "provider"; id: string }
   | { kind: "create" };
 
-export function KcodeConfigView() {
+interface KcodeConfigViewProps {
+  /** 跳到「模型预设」页；预设库为空或读取失败时，页面上的入口靠它导航。 */
+  onOpenPresets?: () => void;
+}
+
+export function KcodeConfigView({ onOpenPresets }: KcodeConfigViewProps = {}) {
   const [view, setView] = useState<KcodeView | null>(null);
+  const [presets, setPresets] = useState<ModelPreset[]>([]);
+  const [presetsError, setPresetsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,10 +111,33 @@ export function KcodeConfigView() {
     [],
   );
 
+  /** 预设库读不到不该拖垮配置页：置空预设、给出提示，模型行照常手填。 */
+  const loadPresets = useCallback(async () => {
+    try {
+      const library = await kcodeApi<{ presets: ModelPreset[]; readError?: string }>(
+        "/api/harness/model-presets",
+      );
+      setPresets(library.presets);
+      setPresetsError(
+        library.readError !== undefined
+          ? `模型预设文件无法解析，按名称匹配暂不可用：${library.readError}`
+          : null,
+      );
+    } catch (cause) {
+      setPresets([]);
+      setPresetsError(
+        `模型预设读取失败，按名称匹配暂不可用：${cause instanceof Error ? cause.message : "未知错误"}`,
+      );
+    }
+  }, []);
+
   useEffect(() => {
-    const timer = window.setTimeout(() => void refresh(), 0);
+    const timer = window.setTimeout(() => {
+      void refresh();
+      void loadPresets();
+    }, 0);
     return () => window.clearTimeout(timer);
-  }, [refresh]);
+  }, [refresh, loadPresets]);
 
   const applyTarget = (target: SelectionTarget) => {
     setPendingTarget(null);
@@ -227,6 +260,18 @@ export function KcodeConfigView() {
           <span className="hidden text-xs text-muted-foreground sm:inline">
             {providers.length} 个供应商 · {totalModels} 个模型
           </span>
+          {onOpenPresets && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              title="维护模型预设库：各模型的通用配置，可按名称或手动匹配到模型行"
+              onClick={onOpenPresets}
+            >
+              <BookMarked />
+              模型预设
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -239,6 +284,14 @@ export function KcodeConfigView() {
           </Button>
         </div>
       </div>
+
+      {/* 预设库读取失败：不阻断配置编辑，只是自动匹配不可用 */}
+      {presetsError !== null && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" />
+          <span>{presetsError}</span>
+        </div>
+      )}
 
       {/* 全局错误 */}
       {view?.readError !== undefined && (
@@ -410,6 +463,7 @@ export function KcodeConfigView() {
                 }
                 existing={creating ? null : selectedProvider}
                 view={view}
+                presets={presets}
                 pendingSwitchLabel={pendingSwitchLabel}
                 onConfirmSwitch={() => {
                   if (pendingTarget) applyTarget(pendingTarget);
@@ -447,6 +501,11 @@ export function KcodeConfigView() {
                   showNotice(msg);
                   void refresh();
                 }}
+                onPresetsChanged={(msg) => {
+                  showNotice(msg);
+                  void loadPresets();
+                }}
+                onOpenPresets={() => onOpenPresets?.()}
               />
             ) : (
               <div className="panel flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">

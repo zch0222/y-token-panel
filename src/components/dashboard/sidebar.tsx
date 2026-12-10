@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  Blocks,
+  BookMarked,
   ChartColumn,
   ChartPie,
   Database,
@@ -8,7 +10,6 @@ import {
   LayoutDashboard,
   ListChecks,
   Boxes,
-  Blocks,
   PanelLeftClose,
   PanelLeftOpen,
   Wallet,
@@ -41,6 +42,7 @@ export type DashboardView =
   | "harnesses"
   | "pricing"
   | "balance"
+  | "presets"
   | "kcode";
 
 interface SidebarProps {
@@ -63,8 +65,10 @@ const navigation = [
   { id: "balance" as const, label: "余额查询", icon: Wallet },
 ];
 
-// 「Harness 管理」分组：每个受管 harness 一项，后续新 harness 在此追加。
+// 「Harness 管理」分组：模型预设是各 harness 配置的公共来源，排在最前；
+// 其后每个受管 harness 一项，后续新 harness 在此追加。
 const harnessNavigation = [
+  { id: "presets" as const, label: "模型预设", icon: BookMarked },
   { id: "kcode" as const, label: "Kimi Code", icon: Wrench },
 ];
 

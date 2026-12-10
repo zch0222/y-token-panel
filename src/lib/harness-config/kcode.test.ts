@@ -10,6 +10,7 @@ import {
   setKcodeDefaultModel,
   switchKcodeProvider,
   updateKcodeSettings,
+  upsertKcodeModel,
   type KcodeProviderConfig,
 } from "@/lib/harness-config/kcode";
 import { parseKcodeToml } from "@/lib/harness-config/kcode-toml";
@@ -284,6 +285,84 @@ describe("removeKcodeProvider", () => {
       Record<string, Record<string, string>>
     >;
     expect(services.search.oauth.key).toBe("oauth/kimi-code");
+  });
+});
+
+describe("upsertKcodeModel", () => {
+  it("adds a model under an existing provider without touching its connection", async () => {
+    await upsertKcodeModel("stepcode", "stepcode/glm-5.4", {
+      model: "glm-5.4",
+      max_context_size: 200_000,
+      display_name: "GLM-5.4",
+    });
+    const doc = await currentDoc();
+    const models = doc.models as Record<string, Record<string, unknown>>;
+    expect(models["stepcode/glm-5.4"]).toEqual({
+      model: "glm-5.4",
+      max_context_size: 200_000,
+      display_name: "GLM-5.4",
+      provider: "stepcode",
+    });
+    // 供应商原有的模型、凭证与默认模型都不动。
+    expect(models["stepcode/step-3"]).toBeDefined();
+    expect(
+      (doc.providers as Record<string, { api_key: string }>).stepcode.api_key,
+    ).toBe("sk-step-0000-secret");
+    expect(doc.default_model).toBe("kimi-code/k3.1-pro");
+  });
+
+  it("replaces an existing model in place", async () => {
+    await writeFile(
+      path.join(home, "config.toml"),
+      `${BASE.replace(
+        '[models."stepcode/step-3"]',
+        '# Step 模型\n[models."stepcode/step-3"]',
+      )}`,
+      "utf8",
+    );
+    await upsertKcodeModel("stepcode", "stepcode/step-3", {
+      model: "step-3",
+      max_context_size: 524_288,
+      capabilities: ["tool_use"],
+    });
+    const doc = await currentDoc();
+    expect(
+      (doc.models as Record<string, Record<string, unknown>>)["stepcode/step-3"],
+    ).toEqual({
+      provider: "stepcode",
+      model: "step-3",
+      max_context_size: 524_288,
+      capabilities: ["tool_use"],
+    });
+    const text = await readFile(path.join(home, "config.toml"), "utf8");
+    expect(text).toContain("# Step 模型");
+  });
+
+  it("rejects unknown providers, foreign keys and invalid models", async () => {
+    await expect(
+      upsertKcodeModel("missing", "missing/m", {
+        model: "m",
+        max_context_size: 1,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    // 别名键已被别的供应商占用。
+    await expect(
+      upsertKcodeModel("stepcode", "kimi-code/k3.1-pro", {
+        model: "x",
+        max_context_size: 1,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      upsertKcodeModel("stepcode", "stepcode/bad", {
+        model: "bad",
+        max_context_size: -1,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    const doc = await currentDoc();
+    expect(Object.keys(doc.models as Record<string, unknown>)).toEqual([
+      "kimi-code/k3.1-pro",
+      "stepcode/step-3",
+    ]);
   });
 });
 

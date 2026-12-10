@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BookMarked,
   Brain,
   Check,
   ChevronDown,
@@ -24,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { ModelPresetSection } from "@/components/dashboard/kcode/model-preset-section";
 import {
   COMMON_EFFORTS,
   CONTEXT_PRESETS,
@@ -31,13 +33,24 @@ import {
   formatContextSize,
   KNOWN_CAPABILITIES,
   MODEL_PROTOCOLS,
+  applyPresetToModelDraft,
+  modelDraftIsUntouched,
+  modelDraftPresetDiff,
+  resetPresetFields,
+  resolveDraftPreset,
   toggleInList,
   type ModelDraft,
 } from "@/components/dashboard/kcode/types";
+import {
+  resolveModelPreset,
+  type ModelPreset,
+} from "@/lib/harness-config/model-presets";
 
 interface ModelAccordionRowProps {
   draft: ModelDraft;
   providerId: string;
+  /** 模型预设库；模型行按名称匹配或手动选择时用。 */
+  presets: ModelPreset[];
   expanded: boolean;
   onToggleExpand: () => void;
   usedKeys: Set<string>;
@@ -51,6 +64,10 @@ interface ModelAccordionRowProps {
   onDuplicate: () => void;
   onRemove: () => void;
   onSetDefault?: () => void;
+  /** 把这条模型当前的配置存成预设；不传则不显示入口。 */
+  onSaveAsPreset?: () => void;
+  savingPreset?: boolean;
+  onOpenPresets: () => void;
 }
 
 function splitAlias(alias: string, providerId: string): { prefix: string; name: string } {
@@ -68,6 +85,7 @@ function splitAlias(alias: string, providerId: string): { prefix: string; name: 
 export function ModelAccordionRow({
   draft,
   providerId,
+  presets,
   expanded,
   onToggleExpand,
   usedKeys,
@@ -81,6 +99,9 @@ export function ModelAccordionRow({
   onDuplicate,
   onRemove,
   onSetDefault,
+  onSaveAsPreset,
+  savingPreset,
+  onOpenPresets,
 }: ModelAccordionRowProps) {
   const isNew = draft.original === undefined;
   const trimmedKey = draft.key.trim();
@@ -93,6 +114,12 @@ export function ModelAccordionRow({
   const modelInvalid = draft.model.trim() === "";
   const keyInvalid = trimmedKey === "" || keyTaken;
   const hasValidationIssue = keyInvalid || modelInvalid || ctxInvalid;
+
+  const resolvedPreset = resolveDraftPreset(draft, presets);
+  const presetDiff =
+    resolvedPreset !== null
+      ? modelDraftPresetDiff(draft, resolvedPreset.preset)
+      : [];
 
   const unknownCaps = draft.capabilities.filter(
     (cap) => !KNOWN_CAPABILITIES.some((known) => known.key === cap),
@@ -115,6 +142,59 @@ export function ModelAccordionRow({
   const customEfforts = draft.supportEfforts.filter(
     (item) => !(COMMON_EFFORTS as readonly string[]).includes(item),
   );
+
+  /**
+   * 改真实模型 ID。自动匹配模式下顺手看一眼新名称命中了哪条预设：
+   * - 新模型还停在初始值上 → 直接按命中的预设填充（省去再点一次「应用」）；
+   * - 上一次就是自动填充的，且受管字段没被手工改过 → 跟着换到新命中的预设，
+   *   新名称不再命中任何预设时则退回这条模型自己的底稿
+   *   （新模型的初始值 / 已有模型磁盘上的值）；
+   * - 其余情况只更新匹配结果，绝不悄悄盖掉用户已经填过的内容。
+   */
+  const handleModelIdChange = (nextModel: string) => {
+    const prefix = providerId.trim() ? `${providerId.trim()}/` : "";
+    const base: ModelDraft = {
+      ...draft,
+      model: nextModel,
+      key: draft.autoKey && isNew ? `${prefix}${nextModel.trim()}` : draft.key,
+    };
+    if (draft.presetMode !== "auto" || presets.length === 0) {
+      onChange(base);
+      return;
+    }
+    const match = resolveModelPreset(presets, nextModel);
+    const autoApplied = presets.find(
+      (item) => item.id === draft.autoAppliedPresetId,
+    );
+    // 受管字段自上次自动填充后没被手工改过。
+    const followsAutoFill =
+      autoApplied !== undefined &&
+      modelDraftPresetDiff(draft, autoApplied).length === 0;
+
+    if (match === null) {
+      onChange(
+        followsAutoFill ? resetPresetFields(base) : { ...base, autoAppliedPresetId: undefined },
+      );
+      return;
+    }
+    if (match.preset.id === draft.autoAppliedPresetId) {
+      onChange(base);
+      return;
+    }
+    if (draft.autoAppliedPresetId === undefined) {
+      onChange(
+        isNew && modelDraftIsUntouched(draft)
+          ? applyPresetToModelDraft(base, match.preset)
+          : base,
+      );
+      return;
+    }
+    onChange(
+      followsAutoFill
+        ? applyPresetToModelDraft(base, match.preset)
+        : { ...base, autoAppliedPresetId: undefined },
+    );
+  };
 
   return (
     <div
@@ -203,6 +283,26 @@ export function ModelAccordionRow({
               {draft.protocol && (
                 <span className="font-mono text-[10px] text-muted-foreground/80">
                   {draft.protocol}
+                </span>
+              )}
+              {draft.presetMode !== "none" && resolvedPreset !== null && (
+                <span
+                  title={
+                    draft.presetMode === "manual"
+                      ? `手动匹配到预设「${resolvedPreset.preset.name}」`
+                      : `按名称匹配到预设「${resolvedPreset.preset.name}」`
+                  }
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px]",
+                    presetDiff.length > 0
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                      : "border-primary/25 bg-primary/10 text-primary",
+                  )}
+                >
+                  <BookMarked className="size-3" />
+                  {draft.presetMode === "manual" ? "手动 · " : ""}预设{" "}
+                  {resolvedPreset.preset.name}
+                  {presetDiff.length > 0 && ` · ${presetDiff.length} 处差异`}
                 </span>
               )}
             </div>
@@ -351,6 +451,18 @@ export function ModelAccordionRow({
       {/* 展开后的内联编辑表单 */}
       {expanded && (
         <div className="space-y-4 border-t border-border/70 bg-muted/20 px-4 py-4">
+          {/* 0. 模型预设：先匹配、再套用，下面的字段随之更新 */}
+          <ModelPresetSection
+            draft={draft}
+            presets={presets}
+            isNew={isNew}
+            disabled={savingPreset === true}
+            onChange={onChange}
+            onSaveAsPreset={onSaveAsPreset}
+            savingPreset={savingPreset}
+            onOpenPresets={onOpenPresets}
+          />
+
           {/* 1. 基础字段 */}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <div>
@@ -362,14 +474,7 @@ export function ModelAccordionRow({
               </label>
               <input
                 value={draft.model}
-                onChange={(event) => {
-                  const nextModel = event.target.value;
-                  const nextKey =
-                    draft.autoKey && isNew
-                      ? `${providerId.trim() ? `${providerId.trim()}/` : ""}${nextModel.trim()}`
-                      : draft.key;
-                  onChange({ ...draft, model: nextModel, key: nextKey });
-                }}
+                onChange={(event) => handleModelIdChange(event.target.value)}
                 placeholder="如 claude-sonnet-4"
                 className={cn(
                   fieldInputClass,
