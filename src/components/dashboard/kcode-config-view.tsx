@@ -18,6 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { GlobalSettingsBar } from "@/components/dashboard/kcode/global-settings-bar";
 import { ProviderWorkbench } from "@/components/dashboard/kcode/provider-workbench";
+import { RawConfigPanel } from "@/components/dashboard/kcode/raw-config-panel";
 import {
   extractHost,
   kcodeApi,
@@ -58,6 +59,8 @@ export function KcodeConfigView({ onOpenPresets }: KcodeConfigViewProps = {}) {
     null,
   );
   const [revision, setRevision] = useState(0);
+  /** 每次成功读取视图后递增：展开中的原始配置面板据此立即重读磁盘。 */
+  const [rawRevision, setRawRevision] = useState(0);
 
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -87,6 +90,7 @@ export function KcodeConfigView({ onOpenPresets }: KcodeConfigViewProps = {}) {
       try {
         const data = await kcodeApi<KcodeView>("/api/harness/kcode");
         setView(data);
+        setRawRevision((value) => value + 1);
         setError(null);
         if (options?.bumpRevision) {
           setRevision((r) => r + 1);
@@ -531,6 +535,9 @@ export function KcodeConfigView({ onOpenPresets }: KcodeConfigViewProps = {}) {
           </div>
         </div>
       )}
+
+      {/* 原始配置：默认折叠，展开后实时轮询磁盘原文（逐字节展示，不做替换） */}
+      <RawConfigPanel path={view?.path} refreshKey={rawRevision} />
     </div>
   );
 }

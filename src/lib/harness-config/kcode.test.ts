@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   KcodeConfigError,
   readKcodeConfigView,
+  readKcodeRawConfig,
   removeKcodeProvider,
   saveKcodeProvider,
   setKcodeDefaultModel,
@@ -108,6 +109,29 @@ describe("readKcodeConfigView", () => {
       (official?.provider.oauth as Record<string, unknown>)?.key,
     ).toBe("oauth/kimi-code");
     expect(official?.models["kimi-code/k3.1-pro"]).toBeDefined();
+  });
+});
+
+describe("readKcodeRawConfig", () => {
+  it("returns the exact disk text without any replacement", async () => {
+    const raw = await readKcodeRawConfig();
+    const onDisk = await readFile(path.join(home, "config.toml"), "utf8");
+    expect(raw.exists).toBe(true);
+    expect(raw.path).toBe(path.join(home, "config.toml"));
+    // 审计审查用：注释、未知小节与 api_key 都必须逐字节原样返回。
+    expect(raw.content).toBe(onDisk);
+    expect(raw.content).toContain("# 官方节点注释");
+    expect(raw.content).toContain("[experimental.desktop]");
+    expect(raw.content).toContain('api_key = "sk-step-0000-secret"');
+    expect(raw.size).toBeGreaterThan(0);
+    expect(raw.mtimeMs).toBeGreaterThan(0);
+  });
+
+  it("reports a missing file without throwing", async () => {
+    await rm(path.join(home, "config.toml"));
+    const raw = await readKcodeRawConfig();
+    expect(raw.exists).toBe(false);
+    expect(raw.content).toBe("");
   });
 });
 

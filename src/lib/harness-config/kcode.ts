@@ -1,5 +1,5 @@
 import "server-only";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { writeFileAtomic } from "@/lib/atomic-file";
 import { maskApiKey } from "@/lib/balance";
@@ -211,6 +211,39 @@ function isTableOrUndefined(value: unknown): TomlValue | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as TomlValue)
     : undefined;
+}
+
+// ── 原始配置（面板实时展示用） ────────────────────────────────
+
+export interface KcodeRawConfigView {
+  path: string;
+  exists: boolean;
+  /** 磁盘原文逐字节返回，不做任何替换（审计审查用）。 */
+  content: string;
+  mtimeMs?: number;
+  size?: number;
+}
+
+export async function readKcodeRawConfig(): Promise<KcodeRawConfigView> {
+  const filePath = kcodeConfigPath();
+  try {
+    const [content, info] = await Promise.all([
+      readFile(filePath, "utf8"),
+      stat(filePath),
+    ]);
+    return {
+      path: filePath,
+      exists: true,
+      content,
+      mtimeMs: info.mtimeMs,
+      size: info.size,
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { path: filePath, exists: false, content: "" };
+    }
+    throw error;
+  }
 }
 
 // ── 校验（kimi_config.rs validate_provider 移植） ──────────────

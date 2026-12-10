@@ -42,6 +42,15 @@ export interface KcodeView {
   readError?: string;
 }
 
+/** GET /api/harness/kcode/raw：磁盘原文，逐字节返回（审计审查用）。 */
+export interface KcodeRawView {
+  path: string;
+  exists: boolean;
+  content: string;
+  mtimeMs?: number;
+  size?: number;
+}
+
 export const PROVIDER_TYPES = [
   { value: "openai", label: "OpenAI Chat", hint: "OpenAI 兼容接口" },
   { value: "openai_responses", label: "OpenAI Responses", hint: "Responses API" },
