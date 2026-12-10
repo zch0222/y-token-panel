@@ -456,88 +456,91 @@ export function KcodeConfigView({ onOpenPresets }: KcodeConfigViewProps = {}) {
             </div>
           </aside>
 
-          {/* 右侧：直接内联编辑工作台 */}
-          <div className="min-w-0">
-            {creating || selectedProvider !== null ? (
-              <ProviderWorkbench
-                key={
-                  creating
-                    ? `__create__:${revision}`
-                    : `${selectedProvider?.id ?? ""}:${revision}`
-                }
-                existing={creating ? null : selectedProvider}
-                view={view}
-                presets={presets}
-                pendingSwitchLabel={pendingSwitchLabel}
-                onConfirmSwitch={() => {
-                  if (pendingTarget) applyTarget(pendingTarget);
-                }}
-                onCancelSwitch={() => setPendingTarget(null)}
-                onDirtyChange={setWorkbenchDirty}
-                onSaved={(savedId, msg) => {
-                  setCreating(false);
-                  setPendingTarget(null);
-                  setWorkbenchDirty(false);
-                  showNotice(msg);
-                  void refresh({ selectId: savedId, bumpRevision: true });
-                }}
-                onCancelCreate={
-                  providers.length > 0
-                    ? () => {
-                        setCreating(false);
-                        setPendingTarget(null);
-                        setWorkbenchDirty(false);
-                      }
-                    : undefined
-                }
-                onDeleted={(deletedId) => {
-                  setPendingTarget(null);
-                  setWorkbenchDirty(false);
-                  showNotice(`已删除供应商 ${deletedId}`);
-                  const fallback = providers.find((p) => p.id !== deletedId)?.id;
-                  void refresh({ selectId: fallback, bumpRevision: true });
-                }}
-                onSwitchedProvider={(msg) => {
-                  showNotice(msg);
-                  void refresh();
-                }}
-                onChangedDefaultModel={(msg) => {
-                  showNotice(msg);
-                  void refresh();
-                }}
-                onPresetsChanged={(msg) => {
-                  showNotice(msg);
-                  void loadPresets();
-                }}
-                onOpenPresets={() => onOpenPresets?.()}
-              />
-            ) : (
-              <div className="panel flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
-                <Server className="size-8 text-muted-foreground/50" />
-                <div className="space-y-1">
-                  <div className="text-sm font-medium text-foreground">
-                    还没有配置任何供应商
+          {/* 右侧：编辑工作台 + 原始配置（超宽屏停靠最右侧，其余宽度置于工作台上方） */}
+          <div className="flex min-w-0 flex-col gap-4 min-[1800px]:flex-row min-[1800px]:items-start">
+            <div className="min-w-0 min-[1800px]:order-2 min-[1800px]:sticky min-[1800px]:top-4 min-[1800px]:w-[clamp(340px,26vw,760px)] min-[1800px]:shrink-0">
+              <RawConfigPanel path={view.path} refreshKey={rawRevision} />
+            </div>
+
+            <div className="min-w-0 min-[1800px]:order-1 min-[1800px]:flex-1">
+              {creating || selectedProvider !== null ? (
+                <ProviderWorkbench
+                  key={
+                    creating
+                      ? `__create__:${revision}`
+                      : `${selectedProvider?.id ?? ""}:${revision}`
+                  }
+                  existing={creating ? null : selectedProvider}
+                  view={view}
+                  presets={presets}
+                  pendingSwitchLabel={pendingSwitchLabel}
+                  onConfirmSwitch={() => {
+                    if (pendingTarget) applyTarget(pendingTarget);
+                  }}
+                  onCancelSwitch={() => setPendingTarget(null)}
+                  onDirtyChange={setWorkbenchDirty}
+                  onSaved={(savedId, msg) => {
+                    setCreating(false);
+                    setPendingTarget(null);
+                    setWorkbenchDirty(false);
+                    showNotice(msg);
+                    void refresh({ selectId: savedId, bumpRevision: true });
+                  }}
+                  onCancelCreate={
+                    providers.length > 0
+                      ? () => {
+                          setCreating(false);
+                          setPendingTarget(null);
+                          setWorkbenchDirty(false);
+                        }
+                      : undefined
+                  }
+                  onDeleted={(deletedId) => {
+                    setPendingTarget(null);
+                    setWorkbenchDirty(false);
+                    showNotice(`已删除供应商 ${deletedId}`);
+                    const fallback = providers.find((p) => p.id !== deletedId)?.id;
+                    void refresh({ selectId: fallback, bumpRevision: true });
+                  }}
+                  onSwitchedProvider={(msg) => {
+                    showNotice(msg);
+                    void refresh();
+                  }}
+                  onChangedDefaultModel={(msg) => {
+                    showNotice(msg);
+                    void refresh();
+                  }}
+                  onPresetsChanged={(msg) => {
+                    showNotice(msg);
+                    void loadPresets();
+                  }}
+                  onOpenPresets={() => onOpenPresets?.()}
+                />
+              ) : (
+                <div className="panel flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+                  <Server className="size-8 text-muted-foreground/50" />
+                  <div className="space-y-1">
+                    <div className="text-sm font-medium text-foreground">
+                      还没有配置任何供应商
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      直接在当前页面新增第一个供应商并配置模型，无需弹窗切换。
+                    </div>
                   </div>
-                  <div className="text-xs text-muted-foreground">
-                    直接在当前页面新增第一个供应商并配置模型，无需弹窗切换。
-                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => applyTarget({ kind: "create" })}
+                  >
+                    <Plus />
+                    新建第一个供应商
+                  </Button>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => applyTarget({ kind: "create" })}
-                >
-                  <Plus />
-                  新建第一个供应商
-                </Button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       )}
-
-      {/* 原始配置：默认折叠，展开后实时轮询磁盘原文（逐字节展示，不做替换） */}
-      <RawConfigPanel path={view?.path} refreshKey={rawRevision} />
     </div>
   );
 }
