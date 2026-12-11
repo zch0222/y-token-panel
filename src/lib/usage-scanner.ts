@@ -6,10 +6,11 @@ import { readCodeBuddyUsage } from "@/lib/codebuddy";
 import { readCodexUsage } from "@/lib/codex";
 import { readCodexUsageIncremental } from "@/lib/codex-incremental";
 import { readDevinUsage } from "@/lib/devin";
+import { readDevinUsageIncremental } from "@/lib/devin-incremental";
 import { readDshUsage } from "@/lib/dsh";
 import { readDshUsageIncremental } from "@/lib/dsh-incremental";
 import { readKcodeUsage } from "@/lib/kcode";
-import { readOpenCodeUsage } from "@/lib/opencode";
+import { readOpenCodeUsage, resolveOpenCodeDatabasePath } from "@/lib/opencode";
 import { readPiDesktopUsage } from "@/lib/pi-desktop";
 import { readQoderUsage } from "@/lib/qoder";
 import { readQoderUsageIncremental } from "@/lib/qoder-incremental";
@@ -22,7 +23,8 @@ import {
   readPiDesktopUsageIncremental,
   readWorkBuddyUsageIncremental,
 } from "@/lib/wholefile-incremental";
-import { readZcodeUsage } from "@/lib/zcode";
+import { readZcodeUsage, resolveZcodeDatabasePath } from "@/lib/zcode";
+import { readSqliteSourceIncremental } from "@/lib/sqlite-incremental";
 import type { HarnessId, HarnessUsage, UsageResponse } from "@/lib/usage";
 import type {
   UsageIncrementalCommit,
@@ -54,6 +56,20 @@ function combineUsageResults(results: HarnessUsage[]): UsageResponse {
   return usage;
 }
 
+async function readZcodeUsageIncremental(store: UsageStore): Promise<IncrementalUsageResult> {
+  const databasePath = await resolveZcodeDatabasePath();
+  return readSqliteSourceIncremental(store, "zcode", databasePath, readZcodeUsage);
+}
+
+function readOpenCodeUsageIncremental(store: UsageStore): Promise<IncrementalUsageResult> {
+  return readSqliteSourceIncremental(
+    store,
+    "opencode",
+    resolveOpenCodeDatabasePath(),
+    readOpenCodeUsage,
+  );
+}
+
 const usageReaders: Array<{ harness: HarnessId; read: UsageReader }> = [
   { harness: "codebuddy", read: readCodeBuddyUsage },
   { harness: "workbuddy", read: readWorkBuddyUsage },
@@ -79,6 +95,8 @@ const incrementalReaders: Array<{
   { harness: "codebuddy", read: readCodeBuddyUsage, incremental: readCodeBuddyUsageIncremental },
   { harness: "workbuddy", read: readWorkBuddyUsage, incremental: readWorkBuddyUsageIncremental },
   { harness: "qoder", read: readQoderUsage, incremental: readQoderUsageIncremental },
+  { harness: "zcode", read: readZcodeUsage, incremental: readZcodeUsageIncremental },
+  { harness: "opencode", read: readOpenCodeUsage, incremental: readOpenCodeUsageIncremental },
   { harness: "kcode", read: readKcodeUsage, incremental: readKcodeUsageIncremental },
   { harness: "claude", read: readClaudeUsage, incremental: readClaudeUsageIncremental },
   { harness: "codex", read: readCodexUsage, incremental: readCodexUsageIncremental },
@@ -87,6 +105,11 @@ const incrementalReaders: Array<{
     harness: "antigravity",
     read: readAntigravityUsage,
     incremental: readAntigravityUsageIncremental,
+  },
+  {
+    harness: "devin",
+    read: readDevinUsage,
+    incremental: readDevinUsageIncremental,
   },
   {
     harness: "pidesktop",

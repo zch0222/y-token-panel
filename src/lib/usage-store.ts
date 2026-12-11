@@ -1,15 +1,14 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BUILTIN_MODEL_PRICING } from "@/lib/model-pricing-seed";
 import {
   calculateUsageCost,
-  findModelPricing,
+  createModelPricingResolver,
   validatePricingEntry,
   normalizePricingEntry,
-  parseModelPricing,
   type ModelPricingInfo,
 } from "@/lib/model-pricing";
 import {
@@ -47,6 +46,7 @@ import { CLOUD_TABLES_SQL, CloudSyncRepository } from "@/lib/cloud/store";
 const SCHEMA_VERSION = 6;
 const APPLICATION_ID = 0x59545031; // "YTP1"，防止误打开其他应用的 SQLite 文件。
 const DEFAULT_DATABASE_PATH = path.join(".data", "usage.sqlite");
+const BUSY_TIMEOUT_MS = 5000;
 const INTERRUPTED_SYNC_ERROR = "上次同步在服务重启时中断；已保留最后成功快照。";
 
 interface UsageStoreOptions {
@@ -69,6 +69,25 @@ interface StatusRow {
 interface SnapshotRow {
   response_json: string;
   revision: number;
+}
+
+/** 来源级整表重写前保留历史成本所需的已定价记录字段。 */
+interface PricedRecordCostRow {
+  harness: HarnessId;
+  record_id: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  cache_creation_1h_tokens: number;
+  input_token_semantics: "fresh" | "total";
+  pricing_model: string | null;
+  input_cost_usd: number | null;
+  output_cost_usd: number | null;
+  cache_read_cost_usd: number | null;
+  cache_creation_cost_usd: number | null;
+  total_cost_usd: number | null;
 }
 
 export interface UsageCommitResult {
@@ -115,6 +134,10 @@ function toStatus(row: StatusRow): UsageSyncStatus {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function nullableNumber(value: number | undefined): number | null {
@@ -210,7 +233,7 @@ export class UsageStore {
     try {
       database = new DatabaseSync(databasePath);
       this.db = database;
-      this.db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+      this.db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
       this.migrate();
       // 先验证/迁移再切换持久 journal mode，拒绝未知库时不产生 WAL 副作用。
       if (databasePath !== ":memory:") {
@@ -219,6 +242,8 @@ export class UsageStore {
       if (recoverInterruptedSync) this.recoverInterruptedSync();
       this.cloudSync = new CloudSyncRepository(this.db);
       this.initializeModelPricing();
+      this.compactLegacySnapshot();
+      this.truncateWalIfLarge();
     } catch (error) {
       database?.close();
       throw new Error(`无法初始化用量数据库 ${databasePath}: ${errorMessage(error)}`, {
@@ -673,10 +698,19 @@ export class UsageStore {
     return Number(result.changes);
   }
 
-  /** 启动时 seed 内置价目并应用本地覆盖；覆盖文件只存用户/models.dev 显式覆盖与删除 tombstone。 */
+  /**
+   * 启动时 seed 内置价目并应用本地覆盖；覆盖文件只存用户/models.dev 显式覆盖与删除 tombstone。
+   * 只有本轮真的新增/更新了价格才回填历史未定价记录：日常启动 seed 与覆盖文件
+   * 均无变化时跳过对全部未定价行的扫描（P0，省去 ~112ms/轮）。
+   */
   private initializeModelPricing(): void {
+    let pricedUpserts = 0;
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // 覆盖文件必须在拿到写锁之后读取：否则并发 updateModelPricingBatch /
+      // deleteModelPricing 先提交时，本连接会用陈旧文件回退或删除刚提交的价目。
+      const file = readModelPricingFile();
+      const deletedIds = new Set(file.deletedModelIds);
       const seed = this.db.prepare(
         `INSERT OR IGNORE INTO model_pricing (
           model_id, display_name, input_cost_per_million, output_cost_per_million,
@@ -684,31 +718,134 @@ export class UsageStore {
         ) VALUES (?, ?, ?, ?, ?, ?, 0)`,
       );
       for (const entry of BUILTIN_MODEL_PRICING) {
-        seed.run(
-          entry.modelId,
-          entry.displayName,
-          entry.inputCostPerMillion,
-          entry.outputCostPerMillion,
-          entry.cacheReadCostPerMillion,
-          entry.cacheCreationCostPerMillion,
+        // 已删除的内置模型直接跳过 seed：否则每轮 INSERT OR IGNORE 复活再 DELETE，
+        // pricedUpserts 恒 > 0，P0 的按需回填退化为每轮全表扫描。
+        if (deletedIds.has(entry.modelId)) continue;
+        pricedUpserts += Number(
+          seed.run(
+            entry.modelId,
+            entry.displayName,
+            entry.inputCostPerMillion,
+            entry.outputCostPerMillion,
+            entry.cacheReadCostPerMillion,
+            entry.cacheCreationCostPerMillion,
+          ).changes,
         );
       }
 
-      const file = readModelPricingFile();
-      for (const entry of file.models) this.upsertPricingRow(entry);
+      for (const entry of file.models) {
+        // 手改 JSON 同时保留同名覆盖与 tombstone 时也不先插后删。
+        if (deletedIds.has(entry.modelId)) continue;
+        pricedUpserts += this.upsertPricingRow(entry);
+      }
       for (const modelId of file.deletedModelIds) {
         this.db.prepare("DELETE FROM model_pricing WHERE model_id = ?").run(modelId);
       }
+      // 价目写入与历史回填同一事务提交：中途崩溃/失败时一起回滚，重启必然重试，
+      // 不会出现"价目已齐 → 下轮 pricedUpserts=0 → 永久漏回填"。
+      if (pricedUpserts > 0) this.backfillMissingUsageCostsInTransaction();
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
-    this.backfillMissingUsageCosts();
+  }
+
+  /**
+   * 大改库轮次（首轮整表重建）会把 WAL 高水位推到几十 MB；SQLite 的自动
+   * checkpoint 只回收内容不缩短文件。启动时超过阈值就 TRUNCATE 一次，让
+   * 稳态 WAL 回到几 MB（P0 验收项）。
+   */
+  private truncateWalIfLarge(): void {
+    if (this.databasePath === ":memory:") return;
+    try {
+      if (statSync(`${this.databasePath}-wal`).size <= 16 * 1024 * 1024) return;
+    } catch {
+      // WAL 不存在：无需截断。
+      return;
+    }
+    this.tryTruncateWalNonBlocking();
+  }
+
+  /**
+   * 在不等待其他连接释放读/写锁的前提下尝试截断 WAL。
+   * 默认 busy_timeout=5000 会让 TRUNCATE 同步阻塞长达 5 秒，因此这里临时归零
+   * 并在 finally 恢复；持锁冲突时立即返回，留待下一次启动重试。
+   */
+  private tryTruncateWalNonBlocking(): void {
+    if (this.databasePath === ":memory:") return;
+    this.db.exec("PRAGMA busy_timeout = 0");
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch {
+      // 其他连接持锁或 WAL 不可访问时立刻返回。
+    } finally {
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    }
+  }
+
+  /**
+   * 旧版本把完整响应 JSON（~37.5MB）写进 usage_snapshots。升级后把它压缩成
+   * 只含快照时 sync 状态的紧凑元数据，并截断 WAL，避免历史大字段常驻。
+   * 无法解析时保持原样（getSnapshotDocument 会按旧整包文档回退）。
+   *
+   * 解析 37.5MB JSON 需数百毫秒，期间不持写锁；条件 UPDATE 通过
+   * (revision, updated_at, 长度) CAS 保证不会覆盖并发提交的新快照。
+   */
+  private compactLegacySnapshot(): void {
+    if (this.databasePath === ":memory:") return;
+    const row = this.db
+      .prepare(
+        `SELECT revision, updated_at, response_json
+         FROM usage_snapshots
+         WHERE id = 1 AND length(response_json) > 1000000`,
+      )
+      .get() as unknown as
+      | { revision: number; updated_at: number; response_json: string }
+      | undefined;
+    if (!row) return;
+
+    let compactJson: string;
+    try {
+      const parsed = JSON.parse(row.response_json) as unknown;
+      if (!isPlainRecord(parsed) || !isPlainRecord(parsed.sync)) return;
+      compactJson = JSON.stringify({ v: 1, sync: parsed.sync });
+    } catch {
+      // 旧快照损坏时保留原值，读取路径自行回退；不影响本次启动。
+      return;
+    }
+
+    const result = this.db
+      .prepare(
+        `UPDATE usage_snapshots
+         SET response_json = ?, updated_at = ?
+         WHERE id = 1
+           AND revision = ?
+           AND updated_at = ?
+           AND length(response_json) > 1000000`,
+      )
+      .run(compactJson, Date.now(), row.revision, row.updated_at);
+
+    // 仅在本连接实际完成了压缩替换时截断 WAL；若并发 commitSnapshot 已抢先
+    // 更新，保持无副作用。
+    if (Number(result.changes) > 0) this.tryTruncateWalNonBlocking();
   }
 
   /** 只回填尚未定价的历史记录；已有非空成本不随价格修改重算（cc-switch 口径）。 */
   backfillMissingUsageCosts(): number {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const updated = this.backfillMissingUsageCostsInTransaction();
+      this.db.exec("COMMIT");
+      return updated;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** 在调用方已开启的写事务内回填未定价历史记录，确保价目变更与回填原子提交/回滚。 */
+  private backfillMissingUsageCostsInTransaction(): number {
     const rows = this.db
       .prepare(
         `SELECT id, model, input_tokens, output_tokens, cache_read_tokens,
@@ -729,67 +866,68 @@ export class UsageStore {
     if (rows.length === 0) return 0;
     const pricing = this.pricingRows();
     if (pricing.length === 0) return 0;
+    // 记录只涉及少量 distinct model；索引 + 记忆化后每模型只匹配/解析一次。
+    const resolver = createModelPricingResolver(pricing);
 
     let updated = 0;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const update = this.db.prepare(
-        `UPDATE usage_records SET
-          pricing_model = ?, input_cost_usd = ?, output_cost_usd = ?,
-          cache_read_cost_usd = ?, cache_creation_cost_usd = ?, total_cost_usd = ?
-         WHERE id = ?`,
+    const update = this.db.prepare(
+      `UPDATE usage_records SET
+        pricing_model = ?, input_cost_usd = ?, output_cost_usd = ?,
+        cache_read_cost_usd = ?, cache_creation_cost_usd = ?, total_cost_usd = ?
+       WHERE id = ?`,
+    );
+    for (const row of rows) {
+      const resolved = resolver.resolve(row.model);
+      if (!resolved?.parsed) continue;
+      const cost = calculateUsageCost({
+        inputTokens: row.input_tokens,
+        outputTokens: row.output_tokens,
+        cacheReadTokens: row.cache_read_tokens,
+        cacheCreationTokens: row.cache_creation_tokens,
+        cacheCreation1hTokens: row.cache_creation_1h_tokens,
+        inputTokenSemantics: row.input_token_semantics,
+      }, resolved.parsed);
+      update.run(
+        resolved.matchedModelId,
+        cost.inputCostUsd,
+        cost.outputCostUsd,
+        cost.cacheReadCostUsd,
+        cost.cacheCreationCostUsd,
+        cost.totalCostUsd,
+        row.id,
       );
-      for (const row of rows) {
-        const match = findModelPricing(pricing, row.model);
-        if (!match) continue;
-        const parsed = parseModelPricing(match.pricing);
-        if (!parsed) continue;
-        const cost = calculateUsageCost({
-          inputTokens: row.input_tokens,
-          outputTokens: row.output_tokens,
-          cacheReadTokens: row.cache_read_tokens,
-          cacheCreationTokens: row.cache_creation_tokens,
-          cacheCreation1hTokens: row.cache_creation_1h_tokens,
-          inputTokenSemantics: row.input_token_semantics,
-        }, parsed);
-        update.run(
-          match.matchedModelId,
-          cost.inputCostUsd,
-          cost.outputCostUsd,
-          cost.cacheReadCostUsd,
-          cost.cacheCreationCostUsd,
-          cost.totalCostUsd,
-          row.id,
-        );
-        updated += 1;
-      }
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
+      updated += 1;
     }
     return updated;
   }
 
   /** 应用用户覆盖文件的新外部修改；不重建文件，也不把完整内置表导出为覆盖。 */
   syncLocalModelPricing(): { upserted: number; deleted: number } {
-    const file = readModelPricingFile();
     let upserted = 0;
     let deleted = 0;
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      for (const entry of file.models) upserted += this.upsertPricingRow(entry);
+      // 与 initializeModelPricing 同款：拿到写锁后再读覆盖文件。否则另一线程
+      // 持锁回填、尚未写入新 model-pricing.json 时，本线程会先读到旧文件，
+      // 等锁后再用旧价目回放。
+      const file = readModelPricingFile();
+      const deletedIds = new Set(file.deletedModelIds);
+      for (const entry of file.models) {
+        if (deletedIds.has(entry.modelId)) continue;
+        upserted += this.upsertPricingRow(entry);
+      }
       for (const modelId of file.deletedModelIds) {
         deleted += Number(
           this.db.prepare("DELETE FROM model_pricing WHERE model_id = ?").run(modelId).changes,
         );
       }
+      // 与 initializeModelPricing 同款：价目变更与历史回填同一事务，避免崩溃漏回填。
+      if (upserted > 0) this.backfillMissingUsageCostsInTransaction();
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
-    if (upserted > 0) this.backfillMissingUsageCosts();
     return { upserted, deleted };
   }
 
@@ -819,6 +957,8 @@ export class UsageStore {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const entry of values) changed += this.upsertPricingRow(entry);
+      // 先回填再写覆盖文件：回填抛错时数据库回滚且文件未写入，避免 DB 与文件分裂。
+      if (changed > 0) this.backfillMissingUsageCostsInTransaction();
       // 覆盖文件只写显式导入/编辑的模型，并清除对应删除 tombstone。
       updateModelPricingInFile(values);
       this.db.exec("COMMIT");
@@ -826,7 +966,6 @@ export class UsageStore {
       this.db.exec("ROLLBACK");
       throw error;
     }
-    if (changed > 0) this.backfillMissingUsageCosts();
     return changed;
   }
 
@@ -849,17 +988,16 @@ export class UsageStore {
   private enrichUsageWithCosts(usage: UsageResponse): UsageResponse {
     const pricing = this.pricingRows();
     if (pricing.length === 0) return usage;
+    const resolver = createModelPricingResolver(pricing);
     return {
       ...usage,
       records: usage.records.map((record) => {
-        const match = findModelPricing(pricing, record.model);
-        if (!match) return record;
-        const parsed = parseModelPricing(match.pricing);
-        if (!parsed) return record;
-        const cost = calculateUsageCost(record, parsed);
+        const resolved = resolver.resolve(record.model);
+        if (!resolved?.parsed) return record;
+        const cost = calculateUsageCost(record, resolved.parsed);
         return {
           ...record,
-          pricingModel: match.matchedModelId,
+          pricingModel: resolved.matchedModelId,
           inputCostUsd: cost.inputCostUsd,
           outputCostUsd: cost.outputCostUsd,
           cacheReadCostUsd: cost.cacheReadCostUsd,
@@ -886,11 +1024,60 @@ export class UsageStore {
     return this.statusRow().synced_at;
   }
 
+  /**
+   * 热路径不再持久化 37.5MB 响应体：usage_snapshots.response_json 只存快照时的
+   * sync 状态（~200B）；这里按需从 usage_records / usage_sources 重建逐字段等价
+   * 的旧版整包文档。旧库若仍是整包 JSON，直接原样返回。
+   */
   getSnapshotDocument(): { json: string; revision: number } | null {
-    const row = this.db
-      .prepare("SELECT response_json, revision FROM usage_snapshots WHERE id = 1")
-      .get() as unknown as SnapshotRow | undefined;
-    return row ? { json: row.response_json, revision: row.revision } : null;
+    return this.readTransaction(() => {
+      const row = this.db
+        .prepare("SELECT response_json, revision FROM usage_snapshots WHERE id = 1")
+        .get() as unknown as SnapshotRow | undefined;
+      if (!row) return null;
+      return {
+        json: this.snapshotDocumentJson(row.response_json, row.revision),
+        revision: row.revision,
+      };
+    });
+  }
+
+  private snapshotDocumentJson(stored: string, revision: number): string {
+    if (stored.length > 0) {
+      try {
+        const parsed = JSON.parse(stored) as unknown;
+        if (isPlainRecord(parsed)) {
+          // v6 及更早：response_json 是完整文档。
+          if (Array.isArray((parsed as { records?: unknown }).records)) return stored;
+          // 新版紧凑元数据：只保存了提交时的 sync 状态。
+          const sync = (parsed as { sync?: unknown }).sync as UsageSyncStatus | undefined;
+          if (isPlainRecord(sync)) return this.buildSnapshotJson(sync as UsageSyncStatus, revision);
+        }
+      } catch {
+        // 损坏内容按当前状态重建，保持 GET /api/usage 可用。
+      }
+    }
+    return this.buildSnapshotJson(this.getStatus(), revision);
+  }
+
+  /** 从归一化表组装与旧 response_json 逐字段一致的完整快照文档。 */
+  private buildSnapshotJson(sync: UsageSyncStatus, revision: number): string {
+    const rows = this.db
+      .prepare("SELECT * FROM usage_records ORDER BY timestamp_ms DESC, id ASC")
+      .all() as unknown as RecordRow[];
+    const records = rows.map((row) => mapRecordRow(row, true));
+    const sources = this.sourceList();
+    const response: UsageSnapshotResponse = {
+      records,
+      sources,
+      scannedFiles: sources.reduce((sum, source) => sum + source.scannedFiles, 0),
+      skippedFiles: sources.reduce((sum, source) => sum + source.skippedFiles, 0),
+      syncedAt: sync.syncedAt ?? 0,
+      revision,
+      snapshotAvailable: true,
+      sync,
+    };
+    return JSON.stringify(response);
   }
 
   getSnapshotJson(): string | null {
@@ -1007,6 +1194,54 @@ export class UsageStore {
     ).map((row) => row.dedup_key);
   }
 
+  /** 已定价记录的稳定身份 → 成本输入与已落库成本，供整表重写时保留历史成本。 */
+  private readPricedRecordCosts(): Map<string, PricedRecordCostRow> {
+    const rows = this.db
+      .prepare(
+        `SELECT harness, record_id, model, input_tokens, output_tokens, cache_read_tokens,
+                cache_creation_tokens, cache_creation_1h_tokens, input_token_semantics,
+                pricing_model, input_cost_usd, output_cost_usd, cache_read_cost_usd,
+                cache_creation_cost_usd, total_cost_usd
+         FROM usage_records
+         WHERE total_cost_usd IS NOT NULL`,
+      )
+      .all() as unknown as PricedRecordCostRow[];
+    return new Map(rows.map((row) => [`${row.harness}\u0000${row.record_id}`, row]));
+  }
+
+  /**
+   * 来源级整表重写会按当前价目重新 enrich；同一稳定身份且成本输入未变的
+   * 历史记录必须保留已落库成本（cc-switch 口径：已有非空成本不随价格修改
+   * 重算），否则 Devin 冷导入/重建会在改价后把历史成本整表重定价。
+   */
+  private withHistoricalCost(
+    record: UsageRecord,
+    previous: PricedRecordCostRow | undefined,
+  ): UsageRecord {
+    if (previous === undefined || previous.total_cost_usd === null) return record;
+    if (
+      previous.model !== record.model ||
+      previous.input_tokens !== record.inputTokens ||
+      previous.output_tokens !== record.outputTokens ||
+      previous.cache_read_tokens !== record.cacheReadTokens ||
+      previous.cache_creation_tokens !== record.cacheCreationTokens ||
+      previous.cache_creation_1h_tokens !== (record.cacheCreation1hTokens ?? 0) ||
+      previous.input_token_semantics !== record.inputTokenSemantics
+    ) {
+      return record;
+    }
+    return {
+      ...record,
+      pricingModel: previous.pricing_model ?? undefined,
+      inputCostUsd: previous.input_cost_usd ?? undefined,
+      outputCostUsd: previous.output_cost_usd ?? undefined,
+      cacheReadCostUsd: previous.cache_read_cost_usd ?? undefined,
+      cacheCreationCostUsd: previous.cache_creation_cost_usd ?? undefined,
+      totalCostUsd: previous.total_cost_usd,
+      hasCost: true,
+    };
+  }
+
   commitSnapshot(
     usage: UsageResponse,
     now = Date.now(),
@@ -1058,15 +1293,19 @@ export class UsageStore {
         error: null,
         recordCount: usage.records.length,
       };
-      const response: UsageSnapshotResponse = {
-        ...usage,
-        revision,
-        snapshotAvailable: true,
-        sync,
-      };
-      const responseJson = JSON.stringify(response);
+      // 只持久化提交时的 sync 状态；完整响应按需从归一化表重建。
+      const snapshotMetaJson = JSON.stringify({ v: 1, sync });
 
       if (changed || resetDedupHarnesses.length > 0) {
+        // 整表重写会重新按当前价目 enrich；对稳定身份且成本输入未变的历史记录
+        // 保留已落库成本，避免价格变更后被来源级重建路径整表重定价。
+        const previousCosts = this.readPricedRecordCosts();
+        const recordsForStorage = usage.records.map((record) =>
+          this.withHistoricalCost(
+            record,
+            previousCosts.get(`${record.harness}\u0000${record.id}`),
+          ),
+        );
         // 全量候选不经过 dedup 过滤；普通提交保留历史账本。来源级重建则明确
         // 重置该来源账本，因为被截断/重写文件中的旧键可能已不再是有效历史。
         this.db.prepare("DELETE FROM usage_records").run();
@@ -1092,7 +1331,7 @@ export class UsageStore {
           ON CONFLICT(harness, dedup_key) DO UPDATE SET
             record_row_id = excluded.record_row_id
         `);
-        for (const record of usage.records) {
+        for (const record of recordsForStorage) {
           const result = insertRecord.run(
             record.id,
             record.requestId,
@@ -1145,12 +1384,42 @@ export class UsageStore {
         }
 
         // 云同步差异必须与规范化快照同一事务提交：本地成功但没进队列的情况不可发生。
-        this.enqueueCloudDiff(usage.records, now);
+        // 与落库记录一致地使用保留后的历史成本，避免云端与本地成本视图分叉。
+        this.enqueueCloudDiff(recordsForStorage, now);
       }
 
       for (const incremental of incrementals) {
         if (incremental.resetCursors) {
           this.db.prepare("DELETE FROM session_log_sync WHERE harness = ?").run(incremental.harness);
+        }
+        // 游标差量写入（P0）：未变化文件每轮都带回来的游标不再重复 UPSERT，
+        // 只保留实际推进/新增的行，消除 99% 无效写语句。
+        const existingCursors = new Map<string, {
+          file_size: number | null;
+          mtime_ms: number | null;
+          cursor_offset: number | null;
+          parser_state_json: string | null;
+          tail_fingerprint: string | null;
+          last_error: string | null;
+        }>();
+        // resetCursors 已清空该来源全部游标，无需再查一次必然为空的 SELECT。
+        if (!incremental.resetCursors) {
+          const existingRows = this.db
+            .prepare(
+              `SELECT file_path, file_size, mtime_ms, cursor_offset,
+                      parser_state_json, tail_fingerprint, last_error
+               FROM session_log_sync WHERE harness = ?`,
+            )
+            .all(incremental.harness) as unknown as Array<{
+            file_path: string;
+            file_size: number | null;
+            mtime_ms: number | null;
+            cursor_offset: number | null;
+            parser_state_json: string | null;
+            tail_fingerprint: string | null;
+            last_error: string | null;
+          }>;
+          for (const row of existingRows) existingCursors.set(row.file_path, row);
         }
         const upsertCursor = this.db.prepare(`
           INSERT INTO session_log_sync (
@@ -1179,6 +1448,18 @@ export class UsageStore {
           if (cursor.fileSize < 0 || cursor.cursorOffset < 0 || cursor.cursorOffset > cursor.fileSize) {
             throw new Error(`增量游标范围非法: ${cursor.filePath}`);
           }
+          const previousCursor = existingCursors.get(cursor.filePath);
+          if (
+            previousCursor !== undefined &&
+            previousCursor.file_size === cursor.fileSize &&
+            previousCursor.mtime_ms === cursor.mtimeMs &&
+            previousCursor.cursor_offset === cursor.cursorOffset &&
+            previousCursor.parser_state_json === cursor.parserStateJson &&
+            previousCursor.tail_fingerprint === cursor.tailFingerprint &&
+            previousCursor.last_error === cursor.lastError
+          ) {
+            continue;
+          }
           upsertCursor.run(
             cursor.harness,
             cursor.filePath,
@@ -1190,6 +1471,15 @@ export class UsageStore {
             cursor.lastError,
             now,
           );
+          // 同批重复 filePath 时后一条必须与刚写入的值比较，否则会重复 UPSERT。
+          existingCursors.set(cursor.filePath, {
+            file_size: cursor.fileSize,
+            mtime_ms: cursor.mtimeMs,
+            cursor_offset: cursor.cursorOffset,
+            parser_state_json: cursor.parserStateJson,
+            tail_fingerprint: cursor.tailFingerprint,
+            last_error: cursor.lastError,
+          });
         }
       }
 
@@ -1203,7 +1493,7 @@ export class UsageStore {
              response_json = excluded.response_json,
              updated_at = excluded.updated_at`,
         )
-        .run(revision, contentHash, responseJson, now);
+        .run(revision, contentHash, snapshotMetaJson, now);
       this.db
         .prepare(
           `UPDATE usage_sync_state

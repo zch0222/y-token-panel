@@ -14,13 +14,17 @@ import {
   readWorkBuddyUsageIncremental,
 } from "@/lib/wholefile-incremental";
 import { readDevinUsage } from "@/lib/devin";
+import { readDevinUsageIncremental } from "@/lib/devin-incremental";
 import { readOpenCodeUsage } from "@/lib/opencode";
 import { readZcodeUsage } from "@/lib/zcode";
+import { readSqliteSourceIncremental } from "@/lib/sqlite-incremental";
 import { readStepCodeUsage } from "@/lib/stepcode";
 import { readStepCodeUsageIncremental } from "@/lib/stepcode-incremental";
 import { scanUsageForStorage, type UsageReader } from "@/lib/usage-scanner";
 
 vi.mock("@/lib/devin", () => ({ readDevinUsage: vi.fn() }));
+vi.mock("@/lib/devin-incremental", () => ({ readDevinUsageIncremental: vi.fn() }));
+vi.mock("@/lib/sqlite-incremental", () => ({ readSqliteSourceIncremental: vi.fn() }));
 vi.mock("@/lib/antigravity", () => ({ readAntigravityUsage: vi.fn() }));
 vi.mock("@/lib/antigravity-incremental", () => ({ readAntigravityUsageIncremental: vi.fn() }));
 vi.mock("@/lib/claude", () => ({ readClaudeUsage: vi.fn() }));
@@ -28,11 +32,17 @@ vi.mock("@/lib/codebuddy", () => ({ readCodeBuddyUsage: vi.fn() }));
 vi.mock("@/lib/codex", () => ({ readCodexUsage: vi.fn() }));
 vi.mock("@/lib/dsh", () => ({ readDshUsage: vi.fn() }));
 vi.mock("@/lib/kcode", () => ({ readKcodeUsage: vi.fn() }));
-vi.mock("@/lib/opencode", () => ({ readOpenCodeUsage: vi.fn() }));
+vi.mock("@/lib/opencode", () => ({
+  readOpenCodeUsage: vi.fn(),
+  resolveOpenCodeDatabasePath: vi.fn(() => "/tmp/opencode.db"),
+}));
 vi.mock("@/lib/pi-desktop", () => ({ readPiDesktopUsage: vi.fn() }));
 vi.mock("@/lib/qoder", () => ({ readQoderUsage: vi.fn() }));
 vi.mock("@/lib/workbuddy", () => ({ readWorkBuddyUsage: vi.fn() }));
-vi.mock("@/lib/zcode", () => ({ readZcodeUsage: vi.fn() }));
+vi.mock("@/lib/zcode", () => ({
+  readZcodeUsage: vi.fn(),
+  resolveZcodeDatabasePath: vi.fn(async () => "/tmp/zcode.db"),
+}));
 vi.mock("@/lib/stepcode", () => ({ readStepCodeUsage: vi.fn() }));
 vi.mock("@/lib/stepcode-incremental", () => ({ readStepCodeUsageIncremental: vi.fn() }));
 vi.mock("@/lib/claude-incremental", () => ({ readClaudeUsageIncremental: vi.fn() }));
@@ -52,12 +62,15 @@ describe("scanUsageForStorage 来源错误隔离", () => {
     codebuddy: vi.fn(),
     workbuddy: vi.fn(),
     qoder: vi.fn(),
+    zcode: vi.fn(),
+    opencode: vi.fn(),
     kcode: vi.fn(),
     claude: vi.fn(),
     codex: vi.fn(),
     dsh: vi.fn(),
     antigravity: vi.fn(),
     pidesktop: vi.fn(),
+    devin: vi.fn(),
     stepcode: vi.fn(),
   };
   const zcodeReader = vi.fn<UsageReader>();
@@ -135,6 +148,10 @@ describe("scanUsageForStorage 来源错误隔离", () => {
     vi.mocked(readKcodeUsageIncremental).mockImplementation(incrementals.kcode);
     vi.mocked(readWorkBuddyUsageIncremental).mockImplementation(incrementals.workbuddy);
     vi.mocked(readStepCodeUsageIncremental).mockImplementation(incrementals.stepcode);
+    vi.mocked(readDevinUsageIncremental).mockImplementation(incrementals.devin);
+    vi.mocked(readSqliteSourceIncremental).mockImplementation(
+      async (_store, harness) => incrementals[harness](),
+    );
     vi.mocked(readZcodeUsage).mockImplementation(zcodeReader);
     vi.mocked(readOpenCodeUsage).mockImplementation(opencodeReader);
     vi.mocked(readDevinUsage).mockImplementation(devinReader);
@@ -229,7 +246,7 @@ describe("scanUsageForStorage 来源错误隔离", () => {
       "codex-2",
     ]);
     // 失败来源不提交增量事务（游标保持）。
-    expect(second.incrementals).toHaveLength(9);
+    expect(second.incrementals).toHaveLength(12);
     expect(second.incrementals.map((item) => item.harness)).not.toContain("claude");
     expect(errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("claude"),
@@ -303,22 +320,20 @@ describe("scanUsageForStorage 来源错误隔离", () => {
       expect(result.incrementals[0]?.harness).toBe("codex");
     });
 
-    it("无增量 reader 的来源走全量 reader", async () => {
+    it("SQLite 来源（zcode）走增量 reader，不再调用全量 reader", async () => {
       stubAllSources();
       await commitRound(await scanUsageForStorage(store));
       zcodeReader.mockClear();
-      zcodeReader.mockImplementation(async () => ({
-        harness: "zcode",
-        records: [record("zcode-2", "zcode", 3000)],
-        scannedFiles: 1,
-        skippedFiles: 0,
-        source: "/tmp/zcode",
-        sourceAvailable: true,
-      }));
+      incrementals.zcode.mockClear();
+      incrementals.zcode.mockImplementation(async () =>
+        incrementalOf("zcode", [record("zcode-2", "zcode", 3000)]),
+      );
 
       const result = await scanUsageForStorage(store, "zcode");
-      expect(zcodeReader).toHaveBeenCalledTimes(1);
-      expect(result.incrementals).toHaveLength(0);
+      expect(incrementals.zcode).toHaveBeenCalledTimes(1);
+      expect(zcodeReader).not.toHaveBeenCalled();
+      expect(result.incrementals).toHaveLength(1);
+      expect(result.incrementals[0]?.harness).toBe("zcode");
       await commitRound(result);
       expect(
         store.readNormalizedRecords("zcode").map((item) => item.id),

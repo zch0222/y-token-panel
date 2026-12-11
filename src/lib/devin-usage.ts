@@ -208,6 +208,31 @@ export const DEVIN_USAGE_SQL = `
   order by m.created_at asc, m.row_id asc
 `;
 
+/**
+ * 增量查询：只扫 `row_id` 游标之后、本轮锚点 `maxRowId` 以内的新行，过滤与
+ * 排序口径与 DEVIN_USAGE_SQL 完全一致（first-wins 由合并侧保留已入库的更早
+ * 副本）。上界保证游标记录的 lastRowId 与返回行严格同快照，避免并发提交的
+ * 更晚行被计入后又在下一轮因"已提交"而滞留。
+ */
+export const DEVIN_INCREMENTAL_USAGE_SQL = `
+  select
+    m.row_id,
+    m.session_id,
+    m.node_id,
+    m.created_at,
+    m.chat_message,
+    s.working_directory,
+    s.model as session_model
+  from message_nodes m
+  join sessions s on s.id = m.session_id
+  where m.row_id > ?
+    and m.row_id <= ?
+    and json_valid(m.chat_message)
+    and json_extract(m.chat_message, '$.role') = 'assistant'
+    and json_extract(m.chat_message, '$.metadata.metrics') is not null
+  order by m.created_at asc, m.row_id asc
+`;
+
 export interface DevinUsageCollection {
   records: UsageRecord[];
   /** 有用量记录的会话数（作为面板“已扫描会话文件”数）。 */

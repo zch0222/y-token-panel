@@ -293,31 +293,84 @@ export function shouldTryPricingPrefixMatch(modelId: string): boolean {
     .some((prefix) => modelId.startsWith(prefix)) && dashCount >= 2;
 }
 
-/** 在价格表中查找模型：先候选精确匹配，再按 cc-switch 的受控前缀规则匹配。 */
-export function findModelPricing<T extends ModelPricingInfo>(
+/**
+ * 预构建索引的定价解析器（P0）。价格表在 store 生命周期内很少变化，逐条记录
+ * 重建 `byLowercaseId` 会把 O(记录数 × 价格表数) 放大成千万级 toLowerCase；
+ * 这里一次性建索引，并按原始 modelId 记忆化结果（含未命中的负缓存）。
+ * 匹配顺序与 findModelPricing 完全一致。
+ */
+export interface ResolvedModelPricing<T extends ModelPricingInfo> {
+  pricing: T;
+  matchedModelId: string;
+  /** 价格字符串非法时为 null（调用方按未定价处理）。 */
+  parsed: ParsedModelPricing | null;
+}
+
+export interface ModelPricingResolver<T extends ModelPricingInfo> {
+  resolve(modelId: string): ResolvedModelPricing<T> | null;
+}
+
+export function createModelPricingResolver<T extends ModelPricingInfo>(
   rows: Iterable<T>,
-  modelId: string,
-): { pricing: T; matchedModelId: string } | null {
+): ModelPricingResolver<T> {
   const byLowercaseId = new Map<string, T>();
   for (const row of rows) {
     const key = row.modelId.toLowerCase();
     if (!byLowercaseId.has(key)) byLowercaseId.set(key, row);
   }
-  const candidates = modelPricingCandidates(modelId);
-  for (const candidate of candidates) {
-    const exact = byLowercaseId.get(candidate);
-    if (exact) return { pricing: exact, matchedModelId: exact.modelId };
-  }
-  for (const candidate of candidates) {
-    if (!shouldTryPricingPrefixMatch(candidate)) continue;
-    let best: T | null = null;
-    for (const row of byLowercaseId.values()) {
-      if (!row.modelId.toLowerCase().startsWith(`${candidate}-`)) continue;
-      if (best === null || row.modelId.length < best.modelId.length) best = row;
+  const indexedRows = Array.from(byLowercaseId.values());
+  const memo = new Map<string, ResolvedModelPricing<T> | null>();
+
+  function resolve(modelId: string): ResolvedModelPricing<T> | null {
+    if (memo.has(modelId)) return memo.get(modelId) ?? null;
+
+    const candidates = modelPricingCandidates(modelId);
+    let matched: T | null = null;
+    for (const candidate of candidates) {
+      const exact = byLowercaseId.get(candidate);
+      if (exact) {
+        matched = exact;
+        break;
+      }
     }
-    if (best) return { pricing: best, matchedModelId: best.modelId };
+    if (matched === null) {
+      for (const candidate of candidates) {
+        if (!shouldTryPricingPrefixMatch(candidate)) continue;
+        let best: T | null = null;
+        for (const row of indexedRows) {
+          if (!row.modelId.toLowerCase().startsWith(`${candidate}-`)) continue;
+          if (best === null || row.modelId.length < best.modelId.length) best = row;
+        }
+        if (best) {
+          matched = best;
+          break;
+        }
+      }
+    }
+
+    const resolved = matched === null
+      ? null
+      : {
+          pricing: matched,
+          matchedModelId: matched.modelId,
+          parsed: parseModelPricing(matched),
+        };
+    memo.set(modelId, resolved);
+    return resolved;
   }
-  return null;
+
+  return { resolve };
+}
+
+/** 在价格表中查找模型：先候选精确匹配，再按 cc-switch 的受控前缀规则匹配。 */
+export function findModelPricing<T extends ModelPricingInfo>(
+  rows: Iterable<T>,
+  modelId: string,
+): { pricing: T; matchedModelId: string } | null {
+  const resolved = createModelPricingResolver(rows).resolve(modelId);
+  return resolved === null
+    ? null
+    : { pricing: resolved.pricing, matchedModelId: resolved.matchedModelId };
 }
 
 /** 美元估算成本的紧凑展示；价格计算本身是估算，不伪装成账单精度。 */

@@ -1,13 +1,15 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageRecord, UsageResponse, UsageSource } from "@/lib/usage";
 import { UsageStore } from "@/lib/usage-store";
 
 const temporaryDirectories: string[] = [];
 const stores: UsageStore[] = [];
+const originalDataDir = process.env.Y_TOKEN_PANEL_DATA_DIR;
+let dataDir: string;
 
 function temporaryDirectory(): string {
   const directory = mkdtempSync(path.join(tmpdir(), "y-token-usage-store-"));
@@ -68,7 +70,16 @@ function usage(patch: Partial<UsageResponse> = {}): UsageResponse {
   };
 }
 
+beforeEach(() => {
+  // 隔离 ~/.y-token-panel/model-pricing.json：每个用例用自己的空覆盖目录，
+  // 避免本机真实价目文件影响 pricedUpserts / 回填断言。
+  dataDir = temporaryDirectory();
+  process.env.Y_TOKEN_PANEL_DATA_DIR = dataDir;
+});
+
 afterEach(() => {
+  if (originalDataDir === undefined) delete process.env.Y_TOKEN_PANEL_DATA_DIR;
+  else process.env.Y_TOKEN_PANEL_DATA_DIR = originalDataDir;
   while (stores.length) {
     const store = stores.pop();
     try {
@@ -521,4 +532,576 @@ describe("UsageStore", () => {
     verify.close();
     expect(existsSync(`${databasePath}-wal`)).toBe(false);
   });
+  it("提交只持久化紧凑 sync 元数据，完整快照按需重建", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const store = openStore(databasePath);
+    store.markSyncStarted(100);
+    store.commitSnapshot(usage(), 150);
+
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    const row = db
+      .prepare("SELECT length(response_json) AS bytes FROM usage_snapshots WHERE id = 1")
+      .get() as { bytes: number };
+    db.close();
+    expect(row.bytes).toBeLessThan(1000);
+
+    expect(store.getSnapshot()).toMatchObject({
+      records: [{ id: "claude:message-1" }],
+      sources: [{ harness: "claude", recordCount: 1 }],
+      scannedFiles: 1,
+      skippedFiles: 0,
+      revision: 1,
+      snapshotAvailable: true,
+      sync: { phase: "ready", revision: 1, durationMs: 50, recordCount: 1 },
+    });
+    expect(JSON.parse(store.getSnapshotJson()!).records).toHaveLength(1);
+  });
+
+  it("未变化游标不重复写库，保留首次写入的 updated_at", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const store = openStore(databasePath);
+    const cursor = {
+      harness: "claude" as const,
+      filePath: "/tmp/claude/a.jsonl",
+      fileSize: 10,
+      mtimeMs: 100,
+      cursorOffset: 5,
+      parserStateJson: null,
+      tailFingerprint: "old",
+      lastError: null,
+      updatedAt: 0,
+    };
+    store.markSyncStarted(100);
+    store.commitSnapshot(usage(), 150, [
+      { harness: "claude", resetCursors: false, resetDedup: false, cursors: [cursor] },
+    ]);
+    store.markSyncStarted(200);
+    store.commitSnapshot(usage(), 250, [
+      { harness: "claude", resetCursors: false, resetDedup: false, cursors: [cursor] },
+    ]);
+
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    const row = db
+      .prepare("SELECT updated_at FROM session_log_sync WHERE harness = 'claude'")
+      .get() as { updated_at: number };
+    db.close();
+    expect(row.updated_at).toBe(150);
+  });
+
+  it("启动时价格目录无变化则跳过未定价记录全量回填", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const first = openStore(databasePath);
+    first.markSyncStarted(100);
+    first.commitSnapshot(usage(), 150);
+    first.close();
+
+    // 事务内回填才是 initializeModelPricing 的真实路径；spy 外层公共方法会假通过。
+    const spy = vi.spyOn(backfillPrototype(), "backfillMissingUsageCostsInTransaction");
+    const restarted = openStore(databasePath);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+    restarted.close();
+  });
+
+  it("删除内置模型后重启不会复活，也不触发回填扫描", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const first = openStore(databasePath);
+    first.deleteModelPricing("claude-sonnet-4-5-20250929");
+    const pricingBefore = readPricingRows(databasePath);
+    expect(pricingBefore.some((row) => row.model_id === "claude-sonnet-4-5-20250929")).toBe(false);
+    first.close();
+
+    const spy = vi.spyOn(backfillPrototype(), "backfillMissingUsageCostsInTransaction");
+    const restarted = openStore(databasePath);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+
+    const pricingAfter = readPricingRows(databasePath);
+    expect(pricingAfter.some((row) => row.model_id === "claude-sonnet-4-5-20250929")).toBe(false);
+    // 除被删模型外，价目表整表无写变化（updated_at 保持不变）。
+    expect(pricingAfter).toEqual(pricingBefore);
+    restarted.close();
+  });
+
+  it("价目写入与历史回填同一事务：回填失败整体回滚，重启后补上", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const first = openStore(databasePath);
+    first.markSyncStarted(100);
+    first.commitSnapshot(
+      usage({ records: [record({ model: "custom-model-x" })] }),
+      150,
+    );
+    first.close();
+
+    // 关闭后新增覆盖价目：下次启动插入新价目并触发历史回填。
+    writeFileSync(
+      path.join(dataDir, "model-pricing.json"),
+      JSON.stringify({
+        version: 1,
+        models: [{
+          modelId: "custom-model-x",
+          displayName: "Custom X",
+          inputCostPerMillion: "1",
+          outputCostPerMillion: "2",
+          cacheReadCostPerMillion: "0.1",
+          cacheCreationCostPerMillion: "0.2",
+        }],
+        deletedModelIds: [],
+      }),
+    );
+
+    const spy = vi
+      .spyOn(backfillPrototype(), "backfillMissingUsageCostsInTransaction")
+      .mockImplementation(() => {
+        throw new Error("boom");
+      });
+    expect(() => new UsageStore(databasePath)).toThrow(/无法初始化用量数据库/);
+    spy.mockRestore();
+
+    const verify = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      expect(
+        verify.prepare("SELECT 1 AS found FROM model_pricing WHERE model_id = 'custom-model-x'").get(),
+      ).toBeUndefined();
+      const row = verify
+        .prepare("SELECT total_cost_usd FROM usage_records WHERE model = 'custom-model-x'")
+        .get() as { total_cost_usd: number | null };
+      expect(row.total_cost_usd).toBeNull();
+    } finally {
+      verify.close();
+    }
+
+    const restarted = openStore(databasePath);
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      expect(
+        db.prepare("SELECT 1 AS found FROM model_pricing WHERE model_id = 'custom-model-x'").get(),
+      ).toEqual({ found: 1 });
+      const row = db
+        .prepare("SELECT total_cost_usd FROM usage_records WHERE model = 'custom-model-x'")
+        .get() as { total_cost_usd: number };
+      expect(row.total_cost_usd).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+    restarted.close();
+  });
+
+  it("compactLegacySnapshot 不会用旧 sync 覆盖并发提交的新快照", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const store = openStore(databasePath);
+
+    const legacySync = {
+      phase: "ready",
+      revision: 1,
+      hasSnapshot: true,
+      startedAt: null,
+      syncedAt: 1,
+      durationMs: null,
+      error: null,
+      recordCount: 0,
+    };
+    const legacyJson = JSON.stringify({
+      records: [],
+      sources: [],
+      scannedFiles: 0,
+      skippedFiles: 0,
+      syncedAt: 1,
+      revision: 1,
+      snapshotAvailable: true,
+      sync: legacySync,
+      padding: "x".repeat(1_000_001),
+    });
+    const writer = new DatabaseSync(databasePath);
+    try {
+      writer
+        .prepare(
+          `INSERT INTO usage_snapshots (id, revision, content_hash, response_json, updated_at)
+           VALUES (1, 1, 'legacy', ?, 111)`,
+        )
+        .run(legacyJson);
+    } finally {
+      writer.close();
+    }
+
+    const newSync = { ...legacySync, revision: 2, syncedAt: 2 };
+    const newJson = JSON.stringify({ v: 1, sync: newSync });
+    const concurrent = new DatabaseSync(databasePath);
+    const originalParse = JSON.parse.bind(JSON);
+    let interleaved = false;
+    JSON.parse = ((text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+      const parsed = originalParse(text, reviver);
+      if (!interleaved) {
+        interleaved = true;
+        // 模拟另一连接在 SELECT 与条件 UPDATE 之间提交了新一代快照。
+        concurrent
+          .prepare(
+            "UPDATE usage_snapshots SET revision = 2, response_json = ?, updated_at = 222 WHERE id = 1",
+          )
+          .run(newJson);
+      }
+      return parsed;
+    }) as typeof JSON.parse;
+    try {
+      (store as unknown as { compactLegacySnapshot(): void }).compactLegacySnapshot();
+    } finally {
+      JSON.parse = originalParse;
+      concurrent.close();
+    }
+
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    const row = db
+      .prepare("SELECT revision, response_json, updated_at FROM usage_snapshots WHERE id = 1")
+      .get();
+    db.close();
+    expect(row).toEqual({ revision: 2, response_json: newJson, updated_at: 222 });
+    expect(store.getSnapshot()?.sync.revision).toBe(2);
+  });
+
+  it("WAL 超过阈值且他人持读锁时构造不阻塞，busy_timeout 恢复 5000", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const seed = openStore(databasePath);
+
+    // 一次大事务把 WAL 高水位推过 16MB；auto-checkpoint 只重置不缩短文件。
+    const writer = new DatabaseSync(databasePath);
+    try {
+      writer.exec("BEGIN");
+      writer
+        .prepare(
+          `INSERT INTO usage_dedup (harness, dedup_key, record_row_id, created_at)
+           VALUES ('claude', hex(randomblob(10000000)), NULL, 0)`,
+        )
+        .run();
+      writer.exec("COMMIT");
+    } finally {
+      writer.close();
+    }
+    expect(statSync(`${databasePath}-wal`).size).toBeGreaterThan(16 * 1024 * 1024);
+
+    const reader = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      reader.exec("BEGIN");
+      reader.prepare("SELECT 1 FROM usage_records LIMIT 1").get();
+
+      const started = Date.now();
+      const store = new UsageStore(databasePath);
+      const elapsed = Date.now() - started;
+      stores.push(store);
+      expect(elapsed).toBeLessThan(1000);
+      const busy = (store as unknown as { db: DatabaseSync }).db
+        .prepare("PRAGMA busy_timeout")
+        .get() as { timeout: number };
+      expect(busy.timeout).toBe(5000);
+    } finally {
+      reader.exec("ROLLBACK");
+      reader.close();
+      seed.close();
+    }
+  });
+
+  it("改价后 unchanged resetDedup 重建不会重定价历史成本", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const store = openStore(databasePath);
+    const pricingEntry = {
+      modelId: "devin-rebuild-model",
+      displayName: "Devin Rebuild",
+      inputCostPerMillion: "1",
+      outputCostPerMillion: "0",
+      cacheReadCostPerMillion: "0",
+      cacheCreationCostPerMillion: "0",
+    };
+    store.updateModelPricingBatch([pricingEntry]);
+
+    const devinRecord = record({
+      id: "devin:session-1:req-1",
+      requestId: "req-1",
+      sessionId: "session-1",
+      harness: "devin",
+      model: "devin-rebuild-model",
+      provider: "Devin",
+      inputTokens: 1000,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalTokens: 1000,
+    });
+    const payload = usage({
+      records: [devinRecord],
+      sources: [source({ harness: "devin", recordCount: 1, source: "/tmp/devin" })],
+    });
+    const rebuild = [
+      { harness: "devin" as const, resetCursors: true, resetDedup: true, cursors: [] },
+    ];
+    store.markSyncStarted(100);
+    store.commitSnapshot(payload, 150, rebuild);
+    expect(readRecordCost(databasePath, "devin:session-1:req-1").input_cost_usd).toBeCloseTo(
+      0.001,
+      12,
+    );
+
+    // 改价 1 → 99：已有非空成本不回填；随后 Devin 冷导入/重建（内容不变）。
+    store.updateModelPricingBatch([{ ...pricingEntry, inputCostPerMillion: "99" }]);
+    expect(readRecordCost(databasePath, "devin:session-1:req-1").input_cost_usd).toBeCloseTo(
+      0.001,
+      12,
+    );
+
+    store.markSyncStarted(200);
+    const second = store.commitSnapshot(payload, 250, rebuild);
+    expect(second.changed).toBe(false);
+    const afterRebuild = readRecordCost(databasePath, "devin:session-1:req-1");
+    expect(afterRebuild.input_cost_usd).toBeCloseTo(0.001, 12);
+    expect(afterRebuild.total_cost_usd).toBeCloseTo(0.001, 12);
+  });
+
+  it("syncLocalModelPricing 在写锁内读取覆盖文件，不会回放并发前的旧文件", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const store = openStore(databasePath);
+    const staleFile = {
+      version: 1,
+      models: [{
+        modelId: "sync-race-model",
+        displayName: "Sync Race",
+        inputCostPerMillion: "5",
+        outputCostPerMillion: "5",
+        cacheReadCostPerMillion: "0",
+        cacheCreationCostPerMillion: "0",
+      }],
+      deletedModelIds: [] as string[],
+    };
+    const freshFile = {
+      ...staleFile,
+      models: [{ ...staleFile.models[0], inputCostPerMillion: "7" }],
+      deletedModelIds: ["claude-sonnet-4-5-20250929"],
+    };
+    const pricingFile = path.join(dataDir, "model-pricing.json");
+    writeFileSync(pricingFile, JSON.stringify(staleFile));
+
+    const hook = hookNextBeginImmediate(() => {
+      writeFileSync(pricingFile, JSON.stringify(freshFile));
+    });
+    let result: { upserted: number; deleted: number };
+    try {
+      result = store.syncLocalModelPricing();
+    } finally {
+      hook.restore();
+    }
+    expect(hook.hit()).toBe(true);
+    expect(result).toEqual({ upserted: 1, deleted: 1 });
+
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      expect(
+        db
+          .prepare("SELECT input_cost_per_million FROM model_pricing WHERE model_id = 'sync-race-model'")
+          .get(),
+      ).toEqual({ input_cost_per_million: "7" });
+      expect(
+        db.prepare("SELECT 1 AS found FROM model_pricing WHERE model_id = 'claude-sonnet-4-5-20250929'").get(),
+      ).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("initializeModelPricing 在写锁内读取覆盖文件，不会用并发前的旧文件回退价目", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const first = openStore(databasePath);
+    first.close();
+
+    const staleFile = {
+      version: 1,
+      models: [{
+        modelId: "race-model",
+        displayName: "Race",
+        inputCostPerMillion: "5",
+        outputCostPerMillion: "5",
+        cacheReadCostPerMillion: "0",
+        cacheCreationCostPerMillion: "0",
+      }],
+      deletedModelIds: [] as string[],
+    };
+    const freshFile = {
+      ...staleFile,
+      models: [{ ...staleFile.models[0], inputCostPerMillion: "7" }],
+      deletedModelIds: ["claude-sonnet-4-5-20250929"],
+    };
+    const pricingFile = path.join(dataDir, "model-pricing.json");
+    writeFileSync(pricingFile, JSON.stringify(staleFile));
+
+    const originalExec = DatabaseSync.prototype.exec;
+    let interleaved = false;
+    const spy = vi
+      .spyOn(DatabaseSync.prototype, "exec")
+      .mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (!interleaved && sql === "BEGIN IMMEDIATE") {
+          interleaved = true;
+          // 模拟并发 updateModelPricingBatch / deleteModelPricing 在本连接拿锁前
+          // 先提交：覆盖文件与 model_pricing 都已更新。
+          writeFileSync(pricingFile, JSON.stringify(freshFile));
+          const concurrent = new DatabaseSync(databasePath);
+          try {
+            concurrent
+              .prepare("DELETE FROM model_pricing WHERE model_id = 'claude-sonnet-4-5-20250929'")
+              .run();
+          } finally {
+            concurrent.close();
+          }
+        }
+        return originalExec.call(this, sql);
+      });
+
+    let restarted: UsageStore;
+    try {
+      restarted = openStore(databasePath);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(interleaved).toBe(true);
+
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      expect(
+        db
+          .prepare("SELECT input_cost_per_million FROM model_pricing WHERE model_id = 'race-model'")
+          .get(),
+      ).toEqual({ input_cost_per_million: "7" });
+      expect(
+        db.prepare("SELECT 1 AS found FROM model_pricing WHERE model_id = 'claude-sonnet-4-5-20250929'").get(),
+      ).toBeUndefined();
+    } finally {
+      db.close();
+    }
+    restarted.close();
+  });
+
+  it("同一批次重复 filePath 的游标以最后一条为准并差量跳写", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const store = openStore(databasePath);
+
+    // 用触发器统计 session_log_sync 的实际 UPDATE 次数：同批第三条与第二条
+    // 完全相同，修复后必须跳过，不能只依赖 UPSERT last-wins 掩盖重复写。
+    const counter = new DatabaseSync(databasePath);
+    try {
+      counter.exec(`
+        CREATE TABLE cursor_write_count (n INTEGER NOT NULL);
+        INSERT INTO cursor_write_count VALUES (0);
+        CREATE TRIGGER count_cursor_updates AFTER UPDATE ON session_log_sync
+        BEGIN UPDATE cursor_write_count SET n = n + 1; END;
+      `);
+    } finally {
+      counter.close();
+    }
+
+    const first = {
+      harness: "claude" as const,
+      filePath: "/tmp/claude/a.jsonl",
+      fileSize: 10,
+      mtimeMs: 100,
+      cursorOffset: 5,
+      parserStateJson: null,
+      tailFingerprint: "one",
+      lastError: null,
+      updatedAt: 0,
+    };
+    const second = {
+      ...first,
+      fileSize: 20,
+      mtimeMs: 200,
+      cursorOffset: 15,
+      tailFingerprint: "two",
+    };
+    store.markSyncStarted(100);
+    store.commitSnapshot(usage(), 150, [
+      { harness: "claude", resetCursors: false, resetDedup: false, cursors: [first, second, second] },
+    ]);
+
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    const row = db
+      .prepare(
+        `SELECT file_size, mtime_ms, cursor_offset, tail_fingerprint, updated_at
+         FROM session_log_sync WHERE harness = 'claude'`,
+      )
+      .get();
+    const writes = db.prepare("SELECT n FROM cursor_write_count").get() as { n: number };
+    db.close();
+    expect(row).toEqual({
+      file_size: 20,
+      mtime_ms: 200,
+      cursor_offset: 15,
+      tail_fingerprint: "two",
+      updated_at: 150,
+    });
+    // 只有 first → second 一次真实变化；第三条相同游标被差量跳过。
+    expect(writes.n).toBe(1);
+
+    // 再提交与第二条完全相同的游标：差量跳写，updated_at 保持首次写入值。
+    store.markSyncStarted(200);
+    store.commitSnapshot(usage(), 250, [
+      { harness: "claude", resetCursors: false, resetDedup: false, cursors: [second] },
+    ]);
+    const verify = new DatabaseSync(databasePath, { readOnly: true });
+    const after = verify
+      .prepare("SELECT updated_at FROM session_log_sync WHERE harness = 'claude'")
+      .get() as { updated_at: number };
+    const writesAfter = verify.prepare("SELECT n FROM cursor_write_count").get() as { n: number };
+    verify.close();
+    expect(after.updated_at).toBe(150);
+    expect(writesAfter.n).toBe(1);
+  });
 });
+
+function backfillPrototype(): {
+  backfillMissingUsageCostsInTransaction(): number;
+} {
+  return UsageStore.prototype as unknown as {
+    backfillMissingUsageCostsInTransaction(): number;
+  };
+}
+
+function readPricingRows(databasePath: string): Array<{ model_id: string; updated_at: number }> {
+  const db = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    return db
+      .prepare("SELECT model_id, updated_at FROM model_pricing ORDER BY model_id")
+      .all() as unknown as Array<{ model_id: string; updated_at: number }>;
+  } finally {
+    db.close();
+  }
+}
+
+function readRecordCost(
+  databasePath: string,
+  recordId: string,
+): { input_cost_usd: number | null; total_cost_usd: number | null } {
+  const db = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    return db
+      .prepare("SELECT input_cost_usd, total_cost_usd FROM usage_records WHERE record_id = ?")
+      .get(recordId) as unknown as { input_cost_usd: number | null; total_cost_usd: number | null };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 在下一个 BEGIN IMMEDIATE 执行前触发回调，用于确定性模拟"文件/库在读取
+ * 覆盖文件与拿到写锁之间被并发修改"的交错顺序。
+ */
+function hookNextBeginImmediate(onBegin: () => void): {
+  hit: () => boolean;
+  restore: () => void;
+} {
+  const originalExec = DatabaseSync.prototype.exec;
+  let hit = false;
+  const spy = vi
+    .spyOn(DatabaseSync.prototype, "exec")
+    .mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (!hit && sql === "BEGIN IMMEDIATE") {
+        hit = true;
+        onBegin();
+      }
+      return originalExec.call(this, sql);
+    });
+  return { hit: () => hit, restore: () => spy.mockRestore() };
+}

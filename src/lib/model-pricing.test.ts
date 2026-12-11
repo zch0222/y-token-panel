@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   calculateUsageCost,
+  createModelPricingResolver,
   findModelPricing,
   formatUsdCost,
   modelPricingCandidates,
@@ -87,5 +88,96 @@ describe("model pricing", () => {
     expect(formatUsdCost(1.2)).toBe("$1.2");
     expect(formatUsdCost(0.0123456)).toBe("$0.0123");
     expect(formatUsdCost(undefined, false)).toBe("—");
+  });
+});
+
+describe("ModelPricingResolver", () => {
+  const sonnet = pricing({ modelId: "claude-sonnet-4-5" });
+  const opus = pricing({ modelId: "claude-opus-5-5", inputCostPerMillion: "15" });
+  const codex = pricing({ modelId: "gpt-5.2-codex", inputCostPerMillion: "1.25" });
+  const glm = pricing({ modelId: "GLM-5", inputCostPerMillion: "0.6" });
+  const gemini = pricing({ modelId: "gemini-3-pro", inputCostPerMillion: "2" });
+  // 共享前缀的两个候选：验证受控前缀匹配取最短 modelId。
+  const codexPreviewLong = pricing({
+    modelId: "gpt-5.2-codex-preview-long",
+    inputCostPerMillion: "1.1",
+  });
+  const codexPreviewMini = pricing({
+    modelId: "gpt-5.2-codex-preview-mini-extra",
+    inputCostPerMillion: "1.05",
+  });
+  const rows = [sonnet, opus, codex, glm, gemini, codexPreviewLong, codexPreviewMini];
+
+  // 写死每条输入应命中的价目行，避免用 findModelPricing（同一 resolver）作基准的自比对。
+  const golden: Array<{ input: string; expected: ReturnType<typeof pricing> | null }> = [
+    { input: "claude-sonnet-4-5", expected: sonnet },
+    { input: "Claude-Sonnet-4-5", expected: sonnet },
+    { input: "anthropic/claude-sonnet-4-5-20250929", expected: sonnet },
+    { input: "claude-sonnet-4-5-20250929", expected: sonnet },
+    { input: "claude-sonnet-4-5-high", expected: sonnet },
+    { input: "claude-opus-5-5-xhigh", expected: opus },
+    { input: "gpt-5.2-codex-high", expected: codex },
+    { input: "gpt-5.2-codex-2025-11-18", expected: codex },
+    { input: "glm-5", expected: glm },
+    { input: "GLM-5", expected: glm },
+    { input: "gemini-3-pro-2025-11-18", expected: gemini },
+    { input: "gpt-5.2-codex-preview-2025-11-18", expected: codexPreviewLong },
+    { input: "unknown", expected: null },
+    { input: "", expected: null },
+    { input: "o3-mini", expected: null },
+  ];
+
+  it("按写死的 golden 期望表命中精确、大小写、命名空间/日期/思考后缀与受控前缀", () => {
+    const resolver = createModelPricingResolver(rows);
+    for (const { input, expected } of golden) {
+      const actual = resolver.resolve(input);
+      if (expected === null) {
+        expect(actual, input).toBeNull();
+      } else {
+        expect(actual?.matchedModelId, input).toBe(expected.modelId);
+        expect(actual?.pricing, input).toBe(expected);
+        expect(actual?.parsed, input).toEqual(parseModelPricing(expected));
+      }
+    }
+  });
+
+  it("命中的价目行解析为对应的纳美元单价", () => {
+    const resolver = createModelPricingResolver(rows);
+    expect(resolver.resolve("gpt-5.2-codex-high")?.parsed).toEqual({
+      inputNanoPerMillion: BigInt("1250000000"),
+      outputNanoPerMillion: BigInt("15000000000"),
+      cacheReadNanoPerMillion: BigInt("300000000"),
+      cacheCreationNanoPerMillion: BigInt("3750000000"),
+    });
+  });
+
+  it("findModelPricing 与 resolver.resolve 返回等价", () => {
+    const resolver = createModelPricingResolver(rows);
+    for (const input of [
+      "claude-sonnet-4-5",
+      "gpt-5.2-codex-preview-2025-11-18",
+      "unknown",
+    ]) {
+      const resolved = resolver.resolve(input);
+      const found = findModelPricing(rows, input);
+      if (resolved === null) {
+        expect(found, input).toBeNull();
+      } else {
+        expect(found, input).toEqual({
+          pricing: resolved.pricing,
+          matchedModelId: resolved.matchedModelId,
+        });
+      }
+    }
+  });
+
+  it("记忆化未命中（含负缓存）后重复解析结果稳定", () => {
+    const resolver = createModelPricingResolver(rows);
+    expect(resolver.resolve("unknown-model")).toBeNull();
+    expect(resolver.resolve("unknown-model")).toBeNull();
+    expect(resolver.resolve("claude-sonnet-4-5")?.matchedModelId).toBe("claude-sonnet-4-5");
+    expect(resolver.resolve("claude-sonnet-4-5")).toBe(
+      resolver.resolve("claude-sonnet-4-5"),
+    );
   });
 });

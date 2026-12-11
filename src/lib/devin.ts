@@ -165,18 +165,33 @@ async function devinFileStoreActive(
   return false;
 }
 
-export async function readDevinUsage(
+/** 数据源解析结果：库路径与 config.json 指定的存储模式。 */
+export interface DevinSourceContext {
+  source: string;
+  /** session_store=files 时 SQLite 不再更新，来源不可用。 */
+  fileStoreActive: boolean;
+}
+
+/**
+ * 解析库路径与存储模式，供全量 reader 与增量 reader 共用，避免游标落到
+ * 与实际扫描不同的库上。config.json 读取口径见 readDevinUsage 注释。
+ */
+export async function resolveDevinSource(
   options: DevinPathOptions = {},
-): Promise<HarnessUsage> {
+): Promise<DevinSourceContext> {
   const env = options.env ?? process.env;
   const source = resolveDevinDatabasePath(options);
-  // session_store 配置读配置根下的 config.json；面板专用 DEVIN_DATA_DIR
-  // 替换数据根时其下的 config.json 优先（库与配置一并沙箱化），能解析出
-  // 有效 JSON 即止，否则回退平台配置根。
   const dataDir = env.DEVIN_DATA_DIR?.trim();
   const configRoots = dataDir
     ? [path.resolve(dataDir), devinConfigRoot(options)]
     : [devinConfigRoot(options)];
+  return { source, fileStoreActive: await devinFileStoreActive(env, configRoots) };
+}
+
+export async function readDevinUsage(
+  options: DevinPathOptions = {},
+): Promise<HarnessUsage> {
+  const { source, fileStoreActive } = await resolveDevinSource(options);
 
   const unavailable = (skippedFiles = 0): HarnessUsage => ({
     harness: "devin",
@@ -188,7 +203,7 @@ export async function readDevinUsage(
   });
 
   // 文件存储模式下 SQLite 库只剩陈旧数据，不作为可用来源。
-  if (await devinFileStoreActive(env, configRoots)) {
+  if (fileStoreActive) {
     return unavailable();
   }
 
