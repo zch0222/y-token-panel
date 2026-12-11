@@ -12,12 +12,21 @@ import {
   scanZstdFrames,
   type DshParserState,
 } from "@/lib/dsh-session";
-import type { HarnessUsage, UsageRecord } from "@/lib/usage";
-import type {
-  UsageIncrementalCommit,
-  UsageSessionLogState,
-  UsageStore,
-} from "@/lib/usage-store";
+import {
+  canonicalRecord,
+  emptyIncrementalStats,
+  FILE_IO_CONCURRENCY,
+  mapBounded,
+  materializeIncrementalResult,
+  unavailableSourceDelta,
+  newFilesRequireRebuild,
+  type DeltaRecordEntry,
+  type IncrementalDeltaResult,
+  type IncrementalStats,
+  type IncrementalUsageResult,
+} from "@/lib/incremental-core";
+import type { UsageRecord } from "@/lib/usage";
+import type { UsageSessionLogState, UsageStore } from "@/lib/usage-store";
 
 const TAIL_FINGERPRINT_BYTES = 64;
 const zstdDecompressSync: ((buffer: Buffer) => Buffer) | undefined =
@@ -40,20 +49,12 @@ interface Discovery {
   skippedFiles: number;
 }
 
-export interface DshIncrementalStats {
-  bodyBytesRead: number;
-  verificationBytesRead: number;
-  framesDecoded: number;
-  fullFilesRead: number;
-  incrementalFilesRead: number;
-  unchangedFiles: number;
-  rebuilds: number;
-}
+export type DshIncrementalStats = IncrementalStats;
 
 export interface DshIncrementalResult {
-  usage: HarnessUsage;
-  transaction: UsageIncrementalCommit;
-  stats: DshIncrementalStats;
+  usage: IncrementalUsageResult["usage"];
+  transaction: IncrementalUsageResult["transaction"];
+  stats: IncrementalStats;
 }
 
 class RebuildRequired extends Error {}
@@ -117,6 +118,7 @@ async function discoverDshFiles(source: string): Promise<Discovery> {
       }
     }
   }
+  files.sort((a, b) => a.filePath.localeCompare(b.filePath));
   return { source, files, skippedFiles };
 }
 
@@ -156,115 +158,6 @@ function cursorState(
   };
 }
 
-function emptyStats(): DshIncrementalStats {
-  return {
-    bodyBytesRead: 0,
-    verificationBytesRead: 0,
-    framesDecoded: 0,
-    fullFilesRead: 0,
-    incrementalFilesRead: 0,
-    unchangedFiles: 0,
-    rebuilds: 0,
-  };
-}
-
-function result(
-  discovery: Discovery,
-  records: UsageRecord[],
-  skippedFiles: number,
-  cursors: UsageSessionLogState[],
-  reset: boolean,
-  stats: DshIncrementalStats,
-): DshIncrementalResult {
-  records.sort((a, b) => b.timestamp - a.timestamp || a.id.localeCompare(b.id));
-  return {
-    usage: {
-      harness: "dsh",
-      records,
-      scannedFiles: discovery.files.length,
-      skippedFiles: discovery.skippedFiles + skippedFiles,
-      source: discovery.source,
-      sourceAvailable: true,
-    },
-    transaction: {
-      harness: "dsh",
-      resetCursors: reset,
-      resetDedup: reset,
-      cursors,
-    },
-    stats,
-  };
-}
-
-async function importWholeFile(
-  file: DshFile,
-  seen: Set<string>,
-  stats: DshIncrementalStats,
-): Promise<{ records: UsageRecord[]; cursor: UsageSessionLogState }> {
-  // 只读 stat 尺寸内的旧前缀：stat 后追加的帧/行下一轮续读，保证
-  // cursorOffset 不超过已记录的 fileSize。
-  const buffer = await readRange(file.filePath, 0, file.size);
-  stats.bodyBytesRead += buffer.length;
-  stats.fullFilesRead += 1;
-  let bytes: Buffer;
-  let cursorOffset: number;
-  if (file.name.endsWith(".jsonl.zstd") && zstdDecompressSync) {
-    const { frames } = scanZstdFrames(buffer);
-    const chunks: Buffer[] = [];
-    // 与旧实现一致：任一完整帧解压失败则整文件跳过，不导入该文件的前半部分。
-    for (const frame of frames) chunks.push(zstdDecompressSync(buffer.subarray(frame.start, frame.end)));
-    stats.framesDecoded += frames.length;
-    cursorOffset = frames.at(-1)?.end ?? 0;
-    bytes = Buffer.concat(chunks);
-  } else {
-    const lastNewline = buffer.lastIndexOf(0x0a);
-    cursorOffset = lastNewline + 1;
-    bytes = buffer.subarray(0, cursorOffset);
-  }
-  const parsed = parseDshSessionLogIncremental(
-    bytes,
-    file.project,
-    file.sessionId,
-    emptyDshParserState(),
-  );
-  const records: UsageRecord[] = [];
-  for (const record of parsed.records) {
-    if (seen.has(record.id)) continue;
-    seen.add(record.id);
-    records.push(record);
-  }
-  return {
-    records,
-    cursor: cursorState(
-      file,
-      cursorOffset,
-      parsed.state,
-      fingerprintAt(buffer, cursorOffset),
-    ),
-  };
-}
-
-async function fullImport(
-  discovery: Discovery,
-  stats: DshIncrementalStats,
-): Promise<DshIncrementalResult> {
-  const records: UsageRecord[] = [];
-  const cursors: UsageSessionLogState[] = [];
-  const seen = new Set<string>();
-  let skippedFiles = 0;
-  for (const file of discovery.files) {
-    try {
-      const imported = await importWholeFile(file, seen, stats);
-      records.push(...imported.records);
-      cursors.push(imported.cursor);
-    } catch {
-      skippedFiles += 1;
-    }
-  }
-  stats.rebuilds += 1;
-  return result(discovery, records, skippedFiles, cursors, true, stats);
-}
-
 function validPrevious(state: UsageSessionLogState): boolean {
   return (
     Number.isSafeInteger(state.fileSize) &&
@@ -278,11 +171,104 @@ function validPrevious(state: UsageSessionLogState): boolean {
   );
 }
 
+function summaryOf(discovery: Discovery, skippedFiles: number) {
+  return {
+    scannedFiles: discovery.files.length,
+    skippedFiles: discovery.skippedFiles + skippedFiles,
+    source: discovery.source,
+    sourceAvailable: true,
+  };
+}
+
+async function importWholeFile(
+  file: DshFile,
+  stats: IncrementalStats,
+): Promise<{ records: UsageRecord[]; cursor: UsageSessionLogState }> {
+  // 只读 stat 尺寸内的旧前缀：stat 后追加的帧/行下一轮续读，保证
+  // cursorOffset 不超过已记录的 fileSize。
+  const buffer = await readRange(file.filePath, 0, file.size);
+  stats.bodyBytesRead += buffer.length;
+  stats.fullFilesRead += 1;
+  let bytes: Buffer;
+  let cursorOffset: number;
+  if (file.name.endsWith(".jsonl.zstd") && zstdDecompressSync) {
+    const { frames } = scanZstdFrames(buffer);
+    const chunks: Buffer[] = [];
+    // 与旧实现一致：任一完整帧解压失败则整文件跳过，不导入该文件的前半部分。
+    for (const frame of frames) chunks.push(zstdDecompressSync(buffer.subarray(frame.start, frame.end)));
+    stats.framesDecoded = (stats.framesDecoded ?? 0) + frames.length;
+    cursorOffset = frames.at(-1)?.end ?? 0;
+    bytes = Buffer.concat(chunks);
+  } else {
+    const lastNewline = buffer.lastIndexOf(0x0a);
+    cursorOffset = lastNewline + 1;
+    bytes = buffer.subarray(0, cursorOffset);
+  }
+  const parsed = parseDshSessionLogIncremental(
+    bytes,
+    file.project,
+    file.sessionId,
+    emptyDshParserState(),
+  );
+  return {
+    records: parsed.records,
+    cursor: cursorState(
+      file,
+      cursorOffset,
+      parsed.state,
+      fingerprintAt(buffer, cursorOffset),
+    ),
+  };
+}
+
+/** 冷导入 / 来源级重建：并发读解析，按文件序串行 first-wins 去重。 */
+async function fullImportDelta(
+  discovery: Discovery,
+  stats: IncrementalStats,
+): Promise<IncrementalDeltaResult> {
+  const loaded = await mapBounded(discovery.files, FILE_IO_CONCURRENCY, async (file) => {
+    try {
+      return { file, ...(await importWholeFile(file, stats)) };
+    } catch {
+      return null;
+    }
+  });
+  const records: Array<{ record: UsageRecord; sourceFile: string | null }> = [];
+  const cursors: UsageSessionLogState[] = [];
+  const seen = new Set<string>();
+  let skippedFiles = 0;
+  for (const item of loaded) {
+    if (item === null) {
+      skippedFiles += 1;
+      continue;
+    }
+    for (const record of item.records) {
+      if (seen.has(record.id)) continue;
+      seen.add(record.id);
+      records.push({ record: canonicalRecord(record), sourceFile: item.file.filePath });
+    }
+    cursors.push(item.cursor);
+  }
+  stats.rebuilds += 1;
+  return {
+    delta: {
+      mode: "replace_source",
+      harness: "dsh",
+      records,
+      sourceSummary: summaryOf(discovery, skippedFiles),
+      cursors,
+      resetDedup: true,
+    },
+    stats,
+  };
+}
+
 /**
- * DSH 帧级/行级增量读取。所有写库动作由 UsageStore.commitSnapshot 在最终
- * 快照事务中一次提交；本函数只读取数据库快照和日志，不提前推进任何游标。
+ * DSH 帧级/行级 Delta 读取：未变化文件零读取；新增文件只解析新文件；追加
+ * 文件校验游标前 64B 指纹后只读增量区间；安全来源的单文件删改局部生效。
+ * 所有写库动作由 UsageStore.commitDeltas 在最终事务中一次提交。
  */
-export async function readDshUsageIncremental(store: UsageStore): Promise<DshIncrementalResult> {
+export async function readDshUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
   const source = dshSource();
   let discovery: Discovery;
   try {
@@ -291,8 +277,7 @@ export async function readDshUsageIncremental(store: UsageStore): Promise<DshInc
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     discovery = { source, files: [], skippedFiles: 0 };
   }
-  const previousStates = store.getSessionLogStates("dsh");
-  const stats = emptyStats();
+  const stats = emptyIncrementalStats();
 
   // 保持旧 reader 的 sourceAvailable=false 语义；同时清理游标，避免来源恢复后
   // 仅凭旧游标把此前清空的记录误当作仍存在于归一化表中。
@@ -300,114 +285,211 @@ export async function readDshUsageIncremental(store: UsageStore): Promise<DshInc
     await stat(source);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return {
-      usage: {
-        harness: "dsh",
-        records: [],
-        scannedFiles: 0,
-        skippedFiles: 0,
-        source,
-        sourceAvailable: false,
-      },
-      transaction: { harness: "dsh", resetCursors: true, resetDedup: true, cursors: [] },
-      stats,
-    };
+    return unavailableSourceDelta(store, "dsh", source);
   }
 
+  const previousStates = store.getSessionLogStates("dsh");
   const currentPaths = new Set(discovery.files.map((file) => file.filePath));
   const previousByPath = new Map(previousStates.map((state) => [state.filePath, state]));
-  if (
-    previousStates.length === 0 ||
-    previousStates.some((state) => !currentPaths.has(state.filePath) || !validPrevious(state)) ||
-    // 新文件可能按旧 reader 的目录顺序排在既有副本之前。没有逐文件 provenance
-    // 缓存时，必须全量重算全局 winner，不能拿历史 dedup 账本决定可见记录。
-    discovery.files.some((file) => !previousByPath.has(file.filePath))
-  ) {
-    return fullImport(discovery, stats);
+  if (previousStates.length === 0 || previousStates.some((state) => !validPrevious(state))) {
+    return fullImportDelta(discovery, stats);
   }
-  const records = store.readNormalizedRecords("dsh");
-  const seen = new Set(store.getDedupKeys("dsh"));
-  const cursors: UsageSessionLogState[] = [];
+
+  const deletedPaths = previousStates
+    .filter((state) => !currentPaths.has(state.filePath))
+    .map((state) => state.filePath);
+  if (deletedPaths.length > 0 && store.hasNullSourceFile("dsh")) {
+    return fullImportDelta(discovery, stats);
+  }
+
+  // 同会话目录仍存在其他版本文件时，局部删除/重写会丢失其他文件里共享的
+  // 消息 ID 记录（winner 可能归属被删文件），安全回退单来源重建。
+  const filesBySessionDir = new Map<string, number>();
+  for (const file of discovery.files) {
+    const directory = path.dirname(file.filePath);
+    filesBySessionDir.set(directory, (filesBySessionDir.get(directory) ?? 0) + 1);
+  }
+  if (deletedPaths.some((filePath) => filesBySessionDir.has(path.dirname(filePath)))) {
+    return fullImportDelta(discovery, stats);
+  }
+
+  const deleteSourceFiles = new Set<string>(deletedPaths);
+  const deletedCursorPaths = new Set<string>(deletedPaths);
+  const upserts: DeltaRecordEntry[] = [];
+  const changedCursors: UsageSessionLogState[] = [];
+  const newFileIds: Array<{ filePath: string; recordIds: string[] }> = [];
   let skippedFiles = 0;
 
-  try {
-    for (const file of discovery.files) {
-      const previous = previousByPath.get(file.filePath)!;
-      if (file.size === previous.fileSize && file.mtimeMs === previous.mtimeMs) {
-        stats.unchangedFiles += 1;
-        cursors.push(previous);
-        continue;
+  for (const file of discovery.files) {
+    const previous = previousByPath.get(file.filePath);
+    if (previous === undefined) {
+      // 新增会话文件：只解析新文件，不触发全源重建。
+      try {
+        const imported = await importWholeFile(file, stats);
+        newFileIds.push({
+          filePath: file.filePath,
+          recordIds: imported.records.map((record) => record.id),
+        });
+        for (const record of imported.records) {
+          upserts.push({
+            record: canonicalRecord(record),
+            sourceFile: file.filePath,
+            overwrite: "if_missing",
+          });
+        }
+        changedCursors.push(imported.cursor);
+      } catch {
+        skippedFiles += 1;
       }
-      // 同尺寸元数据变化可能意味着任意位置重写；尾部指纹无法证明前缀未变，
-      // 因此明确回退来源级重建。增长型续读以 DSH 正常 writer 的 append-only
-      // 契约为前提：若外部工具重写前部却保留 size/mtime 或最后 64B，O(delta)
-      // 读取无法检测，必须清除该来源游标以强制全量恢复（见 M3 决策记录）。
-      if (file.size === previous.fileSize || file.size < previous.cursorOffset) {
-        throw new RebuildRequired();
-      }
+      continue;
+    }
+    if (file.size === previous.fileSize && file.mtimeMs === previous.mtimeMs) {
+      stats.unchangedFiles += 1;
+      continue;
+    }
 
-      const parserState = decodeDshParserState(previous.parserStateJson);
-      if (!parserState) throw new RebuildRequired();
-      const prefixStart = Math.max(0, previous.cursorOffset - TAIL_FINGERPRINT_BYTES);
-      let prefix: Buffer = Buffer.alloc(0);
+    let rewrite = file.size <= previous.fileSize || file.size < previous.cursorOffset;
+    let parserState: DshParserState | null = null;
+    let prefix: Buffer = Buffer.alloc(0);
+    if (!rewrite) {
+      parserState = decodeDshParserState(previous.parserStateJson);
+      if (parserState === null) rewrite = true;
+    }
+    if (!rewrite) {
       try {
         if (previous.cursorOffset > 0) {
-          prefix = await readRange(file.filePath, prefixStart, previous.cursorOffset);
+          prefix = await readRange(
+            file.filePath,
+            Math.max(0, previous.cursorOffset - TAIL_FINGERPRINT_BYTES),
+            previous.cursorOffset,
+          );
           stats.verificationBytesRead += prefix.length;
           if (
             previous.tailFingerprint === null ||
             fingerprintAt(prefix, prefix.length) !== previous.tailFingerprint
           ) {
-            throw new RebuildRequired();
+            rewrite = true;
           }
         }
-
-        const delta = await readRange(file.filePath, previous.cursorOffset, file.size);
-        stats.bodyBytesRead += delta.length;
-        stats.incrementalFilesRead += 1;
-        let bytes: Buffer;
-        let advanced: number;
-        if (file.name.endsWith(".jsonl.zstd") && zstdDecompressSync) {
-          const { frames, invalidAt } = scanZstdFrames(delta);
-          if (invalidAt !== null) throw new RebuildRequired();
-          const chunks: Buffer[] = [];
-          for (const frame of frames) chunks.push(zstdDecompressSync(delta.subarray(frame.start, frame.end)));
-          stats.framesDecoded += frames.length;
-          advanced = frames.at(-1)?.end ?? 0;
-          bytes = Buffer.concat(chunks);
-        } else {
-          advanced = delta.lastIndexOf(0x0a) + 1;
-          bytes = delta.subarray(0, advanced);
-        }
-        const parsed = parseDshSessionLogIncremental(bytes, file.project, file.sessionId, parserState);
-        for (const record of parsed.records) {
-          if (seen.has(record.id)) continue;
-          seen.add(record.id);
-          records.push(record);
-        }
-        const nextOffset = previous.cursorOffset + advanced;
-        const basis = Buffer.concat([prefix, delta]);
-        cursors.push(
-          cursorState(
-            file,
-            nextOffset,
-            parsed.state,
-            advanced > 0
-              ? fingerprintAt(basis, prefix.length + advanced)
-              : previous.tailFingerprint,
-          ),
-        );
-      } catch (error) {
-        if (error instanceof RebuildRequired) throw error;
-        // 解压或读取失败不推进游标，也不删除该文件上一轮已经提交的记录。
-        skippedFiles += 1;
-        cursors.push(previous);
+      } catch {
+        rewrite = true;
       }
     }
-  } catch (error) {
-    if (!(error instanceof RebuildRequired)) throw error;
-    return fullImport(discovery, stats);
+    if (
+      rewrite &&
+      (store.hasNullSourceFile("dsh") ||
+        (filesBySessionDir.get(path.dirname(file.filePath)) ?? 0) > 1)
+    ) {
+      return fullImportDelta(discovery, stats);
+    }
+    if (rewrite) {
+      try {
+        const imported = await importWholeFile(file, stats);
+        // 读取/解析成功后才允许删除旧记录；重写文件以 if_missing 重插，
+        // 避免覆写归属其他文件的 winner。
+        deleteSourceFiles.add(file.filePath);
+        for (const record of imported.records) {
+          upserts.push({
+            record: canonicalRecord(record),
+            sourceFile: file.filePath,
+            overwrite: "if_missing",
+          });
+        }
+        changedCursors.push(imported.cursor);
+      } catch {
+        skippedFiles += 1;
+      }
+      continue;
+    }
+
+    try {
+      const delta = await readRange(file.filePath, previous.cursorOffset, file.size);
+      stats.bodyBytesRead += delta.length;
+      stats.incrementalFilesRead += 1;
+      let bytes: Buffer;
+      let advanced: number;
+      if (file.name.endsWith(".jsonl.zstd") && zstdDecompressSync) {
+        const { frames, invalidAt } = scanZstdFrames(delta);
+        if (invalidAt !== null) throw new RebuildRequired();
+        const chunks: Buffer[] = [];
+        for (const frame of frames) chunks.push(zstdDecompressSync(delta.subarray(frame.start, frame.end)));
+        stats.framesDecoded = (stats.framesDecoded ?? 0) + frames.length;
+        advanced = frames.at(-1)?.end ?? 0;
+        bytes = Buffer.concat(chunks);
+      } else {
+        advanced = delta.lastIndexOf(0x0a) + 1;
+        bytes = delta.subarray(0, advanced);
+      }
+      const parsed = parseDshSessionLogIncremental(
+        bytes,
+        file.project,
+        file.sessionId,
+        parserState!,
+      );
+      for (const record of parsed.records) {
+        upserts.push({
+          record: canonicalRecord(record),
+          sourceFile: file.filePath,
+          overwrite: "if_missing",
+        });
+      }
+      const nextOffset = previous.cursorOffset + advanced;
+      const basis = Buffer.concat([prefix, delta]);
+      changedCursors.push(
+        cursorState(
+          file,
+          nextOffset,
+          parsed.state,
+          advanced > 0
+            ? fingerprintAt(basis, prefix.length + advanced)
+            : previous.tailFingerprint,
+        ),
+      );
+    } catch (error) {
+      if (error instanceof RebuildRequired) return fullImportDelta(discovery, stats);
+      // 解压或读取失败不推进游标，也不删除该文件上一轮已经提交的记录。
+      skippedFiles += 1;
+    }
   }
 
-  return result(discovery, records, skippedFiles, cursors, false, stats);
+  if (
+    newFilesRequireRebuild(
+      store,
+      "dsh",
+      previousStates.map((state) => state.filePath),
+      newFileIds,
+    )
+  ) {
+    return fullImportDelta(discovery, stats);
+  }
+
+  if (upserts.length === 0 && deleteSourceFiles.size === 0 && changedCursors.length === 0) {
+    return {
+      delta: {
+        mode: "unchanged",
+        harness: "dsh",
+        sourceSummary: summaryOf(discovery, skippedFiles),
+      },
+      stats,
+    };
+  }
+
+  return {
+    delta: {
+      mode: "incremental",
+      harness: "dsh",
+      upserts,
+      deleteSourceFiles: Array.from(deleteSourceFiles),
+      deleteRecordIds: [],
+      sourceSummary: summaryOf(discovery, skippedFiles),
+      changedCursors,
+      deletedCursorPaths: Array.from(deletedCursorPaths),
+    },
+    stats,
+  };
+}
+
+/** 兼容旧导出：轻量物化为完整记录集 + 等价游标事务。 */
+export async function readDshUsageIncremental(store: UsageStore): Promise<DshIncrementalResult> {
+  return materializeIncrementalResult(store, await readDshUsageDelta(store));
 }

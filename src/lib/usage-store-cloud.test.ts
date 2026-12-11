@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { UsageRecord, UsageResponse, UsageSource } from "@/lib/usage";
 import { UsageStore } from "@/lib/usage-store";
+import type { HarnessSyncDelta } from "@/lib/incremental-core";
 
 const SECRET = "device-secret";
 
@@ -150,6 +151,136 @@ describe("UsageStore 云同步 Outbox", () => {
     expect(store.cloudSync.countPending("str_1")).toBe(0);
     expect(store.getSnapshot()?.records).toHaveLength(1);
     store.close();
+  });
+
+  it("commitDeltas 的云事件序列与全量 commitSnapshot 逐条等价", () => {
+    const deltaStore = storeWithBinding();
+    const snapshotStore = storeWithBinding();
+    const summary = {
+      scannedFiles: 3,
+      skippedFiles: 0,
+      source: "/tmp/claude",
+      sourceAvailable: true,
+    };
+    const outbox = (store: UsageStore) =>
+      (store.cloudSync.getPendingBatch("str_1", 0, 10_000, 10_000_000)?.rows ?? []).map(
+        (row) => ({
+          op: row.op,
+          harness: row.harness,
+          recordKey: row.recordKey,
+          payloadHash: row.payloadHash,
+          payloadJson: row.payloadJson,
+        }),
+      );
+    const full = (records: UsageRecord[]) =>
+      snapshotStore.commitSnapshot(usage({ records, sources: [source({ recordCount: records.length })] }), 1);
+
+    const a = record({ id: "claude:a" });
+    const b = record({ id: "claude:b", timestamp: 1_700_000_050_000 });
+    const c = record({ id: "claude:c", timestamp: 1_700_000_100_000 });
+    const d = record({ id: "claude:d", timestamp: 1_700_000_200_000 });
+
+    const step = (deltas: HarnessSyncDelta[], records: UsageRecord[]) => {
+      deltaStore.commitDeltas(deltas, 1);
+      full(records);
+      expect(outbox(deltaStore)).toEqual(outbox(snapshotStore));
+    };
+
+    // 冷导入。
+    step(
+      [{
+        mode: "replace_source",
+        harness: "claude",
+        records: [
+          { record: a, sourceFile: "/f1" },
+          { record: b, sourceFile: "/f1" },
+          { record: c, sourceFile: "/f2" },
+        ],
+        sourceSummary: summary,
+        cursors: [],
+        resetDedup: true,
+      }],
+      [a, b, c],
+    );
+    // 增量新增。
+    step(
+      [{
+        mode: "incremental",
+        harness: "claude",
+        upserts: [{ record: d, sourceFile: "/f3", overwrite: "if_missing" }],
+        deleteSourceFiles: [],
+        deleteRecordIds: [],
+        sourceSummary: summary,
+        changedCursors: [],
+        deletedCursorPaths: [],
+      }],
+      [a, b, c, d],
+    );
+    // 增量更新。
+    const a2 = { ...a, outputTokens: 999, totalTokens: 1016 };
+    step(
+      [{
+        mode: "incremental",
+        harness: "claude",
+        upserts: [{ record: a2, sourceFile: "/f1", overwrite: "always" }],
+        deleteSourceFiles: [],
+        deleteRecordIds: [],
+        sourceSummary: summary,
+        changedCursors: [],
+        deletedCursorPaths: [],
+      }],
+      [a2, b, c, d],
+    );
+    // 单文件重写：1 条未变 + 1 条改，不产生多余 delete+upsert。
+    step(
+      [{
+        mode: "incremental",
+        harness: "claude",
+        upserts: [
+          { record: a2, sourceFile: "/f1", overwrite: "always" },
+          { record: b, sourceFile: "/f1", overwrite: "always" },
+        ],
+        deleteSourceFiles: ["/f1"],
+        deleteRecordIds: [],
+        sourceSummary: summary,
+        changedCursors: [],
+        deletedCursorPaths: [],
+      }],
+      [a2, b, c, d],
+    );
+    // 单文件删除。
+    step(
+      [{
+        mode: "incremental",
+        harness: "claude",
+        upserts: [],
+        deleteSourceFiles: ["/f2"],
+        deleteRecordIds: [],
+        sourceSummary: summary,
+        changedCursors: [],
+        deletedCursorPaths: [],
+      }],
+      [a2, b, d],
+    );
+    // 来源级重建。
+    const a3 = { ...a2, outputTokens: 1234, totalTokens: 1251 };
+    step(
+      [{
+        mode: "replace_source",
+        harness: "claude",
+        records: [
+          { record: a3, sourceFile: "/f1" },
+          { record: b, sourceFile: "/f1" },
+          { record: d, sourceFile: "/f3" },
+        ],
+        sourceSummary: summary,
+        cursors: [],
+        resetDedup: true,
+      }],
+      [a3, b, d],
+    );
+    deltaStore.close();
+    snapshotStore.close();
   });
 
   it("校准会切到新流并按完整快照重建队列", () => {

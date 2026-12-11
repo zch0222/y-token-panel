@@ -4,18 +4,23 @@ import path from "node:path";
 import {
   canonicalRecord,
   emptyIncrementalStats,
+  FILE_IO_CONCURRENCY,
   fingerprintAt,
   lastCompleteLineEnd,
+  mapBounded,
+  materializeIncrementalResult,
+  unavailableSourceDelta,
+  newFilesRequireRebuild,
   readRange,
   sessionLogState,
-  sortUsageRecords,
   validCursorShape,
+  type DeltaRecordEntry,
+  type IncrementalDeltaResult,
   type IncrementalFileBase,
   type IncrementalStats,
   type IncrementalUsageResult,
 } from "@/lib/incremental-core";
 import {
-  attachQoderStateRecords,
   buildQoderStateRecord,
   isQoderStateRecord,
   parseQoderStateContent,
@@ -24,12 +29,8 @@ import {
   type QoderStateFileMeta,
 } from "@/lib/qoder-state";
 import { extractQoderCwd, parseSessionLine, qoderDerivedWorkspaceRoot, qoderSource } from "@/lib/qoder";
-import { getProjectLabel, type HarnessUsage, type UsageRecord } from "@/lib/usage";
-import type {
-  UsageIncrementalCommit,
-  UsageSessionLogState,
-  UsageStore,
-} from "@/lib/usage-store";
+import { getProjectLabel, type UsageRecord } from "@/lib/usage";
+import type { UsageSessionLogState, UsageStore } from "@/lib/usage-store";
 
 interface QoderFile extends IncrementalFileBase {
   name: string;
@@ -49,9 +50,7 @@ interface Discovery {
 
 /**
  * 游标 parser state：已提交的完整行数 + 该文件出现过的 workspace cwd 与
- * sessionId（供 state.json 解密的 AAD 候选跨轮携带）。Qoder 一行一条记录、
- * 无跨行状态，唯一需要跨轮携带的是无 request_id/message.id/uuid 时的
- * `${file}:${lineIndex}` 兜底 ID 行号基准，保证与全量 reader 的行号编号一致。
+ * sessionId（供 state.json 解密的 AAD 候选跨轮携带）。
  */
 interface QoderCursorState {
   lineCount: number;
@@ -163,33 +162,18 @@ async function discoverQoderFiles(source: string): Promise<Discovery> {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return { source, files, stateFiles, scannedFiles, skippedFiles };
   }
+  files.sort((a, b) => a.filePath.localeCompare(b.filePath));
+  stateFiles.sort((a, b) => a.filePath.localeCompare(b.filePath));
   return { source, files, stateFiles, scannedFiles, skippedFiles };
 }
 
-function result(
-  discovery: Discovery,
-  records: UsageRecord[],
-  skippedFiles: number,
-  cursors: UsageSessionLogState[],
-  reset: boolean,
-  stats: IncrementalStats,
-): IncrementalUsageResult {
-  sortUsageRecords(records);
-  const usage: HarnessUsage = {
-    harness: "qoder",
-    records,
+function summaryOf(discovery: Discovery, skippedFiles: number) {
+  return {
     scannedFiles: discovery.scannedFiles,
     skippedFiles: discovery.skippedFiles + skippedFiles,
     source: discovery.source,
     sourceAvailable: true,
   };
-  const transaction: UsageIncrementalCommit = {
-    harness: "qoder",
-    resetCursors: reset,
-    resetDedup: reset,
-    cursors,
-  };
-  return { usage, transaction, stats };
 }
 
 /** 追加行里的 cwd / sessionId 并入跨轮候选（先见者优先，去重）。 */
@@ -234,28 +218,22 @@ function parseLines(
 
 async function importWholeFile(
   file: QoderFile,
-  seen: Set<string>,
   stats: IncrementalStats,
-): Promise<{ records: UsageRecord[]; cursor: UsageSessionLogState; cwds: { sessionId?: string; cwds?: string[] } }> {
-  // 只读 stat 尺寸内的旧前缀：stat 后追加的字节下一轮续读，保证
-  // cursorOffset 不超过已记录的 fileSize。
+): Promise<{
+  records: UsageRecord[];
+  cursor: UsageSessionLogState;
+  cwds: { sessionId?: string; cwds?: string[] };
+}> {
   const buffer = await readRange(file.filePath, 0, file.size);
   stats.bodyBytesRead += buffer.length;
   stats.fullFilesRead += 1;
-  // 只提交到最后一个完整 LF 行；尾部半行留到下一轮补齐。
   const cursorOffset = lastCompleteLineEnd(buffer);
   const committed = buffer.subarray(0, cursorOffset).toString("utf8");
   const parsed = parseLines(committed, file, 0);
-  const records: UsageRecord[] = [];
-  for (const record of parsed.records) {
-    if (seen.has(record.id)) continue;
-    seen.add(record.id);
-    records.push(canonicalRecord(record));
-  }
   const lines = committed.split(/\r?\n/);
   const cwdState = mergeCwds(null, lines, path.basename(file.name, ".jsonl"));
   return {
-    records,
+    records: parsed.records,
     cursor: sessionLogState(
       "qoder",
       file,
@@ -284,48 +262,109 @@ function appendSessionCwds(
   cwdsBySession.set(sessionId, existing);
 }
 
-async function fullImport(discovery: Discovery, stats: IncrementalStats): Promise<IncrementalUsageResult> {
-  const records: UsageRecord[] = [];
+function stateRecordFor(
+  meta: QoderStateFile,
+  buffer: Buffer,
+  cwds: string[] | undefined,
+  sessionRecords: UsageRecord[],
+): { record: UsageRecord | null; skipped: boolean } {
+  const usage = parseQoderStateContent(
+    buffer.toString("utf8"),
+    meta.sessionId,
+    qoderStateRootCandidates(meta, cwds),
+  );
+  const record = buildQoderStateRecord(meta.sessionId, meta.project, usage, sessionRecords);
+  return { record: record === null ? null : canonicalRecord(record), skipped: usage === null };
+}
+
+/** 冷导入 / 来源级重建：jsonl 并发读解析；state.json 只读一次 Buffer 复用。 */
+async function fullImportDelta(
+  discovery: Discovery,
+  stats: IncrementalStats,
+): Promise<IncrementalDeltaResult> {
+  const loaded = await mapBounded(discovery.files, FILE_IO_CONCURRENCY, async (file) => {
+    try {
+      return { file, ...(await importWholeFile(file, stats)) };
+    } catch {
+      return null;
+    }
+  });
+  const records: Array<{ record: UsageRecord; sourceFile: string | null }> = [];
   const cursors: UsageSessionLogState[] = [];
   const cwdsBySession = new Map<string, string[]>();
   const seen = new Set<string>();
   let skippedFiles = 0;
-  for (const file of discovery.files) {
-    try {
-      const imported = await importWholeFile(file, seen, stats);
-      records.push(...imported.records);
-      cursors.push(imported.cursor);
-      appendSessionCwds(cwdsBySession, imported.cwds.sessionId, imported.cwds.cwds);
-    } catch {
+  for (const item of loaded) {
+    if (item === null) {
       skippedFiles += 1;
+      continue;
     }
+    for (const record of item.records) {
+      if (seen.has(record.id)) continue;
+      seen.add(record.id);
+      records.push({ record: canonicalRecord(record), sourceFile: item.file.filePath });
+    }
+    cursors.push(item.cursor);
+    appendSessionCwds(cwdsBySession, item.cwds.sessionId, item.cwds.cwds);
   }
-  // state.json 聚合补差与全量 reader 同一装配路径；游标整文件推进。
-  const attached = await attachQoderStateRecords(discovery.stateFiles, cwdsBySession, records);
-  stats.fullFilesRead += discovery.stateFiles.length;
-  for (const meta of discovery.stateFiles) {
+
+  // state.json：每个文件只读取一次 Buffer，解密与 tailFingerprint 复用同一份。
+  const stateBuffers = await mapBounded(discovery.stateFiles, FILE_IO_CONCURRENCY, async (meta) => {
     try {
-      // 与 jsonl 冷导入同口径：游标只覆盖 discovery stat 尺寸内的前缀。
       const buffer = await readRange(meta.filePath, 0, meta.size);
       stats.bodyBytesRead += buffer.length;
-      cursors.push(stateCursor(meta, buffer));
+      return { meta, buffer };
     } catch {
-      skippedFiles += 1;
+      return null;
     }
+  });
+  for (const item of stateBuffers) {
+    if (item === null) {
+      skippedFiles += 1;
+      continue;
+    }
+    const sessionRecords = records
+      .filter(
+        (entry) =>
+          entry.record.sessionId === item.meta.sessionId && !isQoderStateRecord(entry.record),
+      )
+      .map((entry) => entry.record);
+    const { record, skipped } = stateRecordFor(
+      item.meta,
+      item.buffer,
+      cwdsBySession.get(item.meta.sessionId),
+      sessionRecords,
+    );
+    if (skipped) skippedFiles += 1;
+    if (record !== null && !seen.has(record.id)) {
+      seen.add(record.id);
+      records.push({ record, sourceFile: item.meta.filePath });
+    }
+    cursors.push(stateCursor(item.meta, item.buffer));
   }
+
   stats.rebuilds += 1;
-  return result(discovery, attached.records, skippedFiles + attached.skippedFiles, cursors, true, stats);
+  return {
+    delta: {
+      mode: "replace_source",
+      harness: "qoder",
+      records,
+      sourceSummary: summaryOf(discovery, skippedFiles),
+      cursors,
+      resetDedup: true,
+    },
+    stats,
+  };
 }
 
 /**
- * Qoder 普通 JSONL 字节游标增量 + state.json 聚合整文件增量：
- * jsonl 一行一条记录、无 parser 跨行状态，未变化文件零读取，追加文件校验
- * 游标前 64B 指纹后只读新增完整行，全局 request_id 去重沿用已入库记录
- * （first-wins，与全量 reader 的跨文件 seen 语义一致）。state.json 变化时
- * 整文件重读并重算该会话的补差记录（同 ID 替换）；文件集变化回退来源级重建。
- * 所有写库动作由 UsageStore.commitSnapshot 最终事务提交。
+ * Qoder 普通 JSONL 字节游标 Delta + state.json 聚合整文件增量：
+ * jsonl 未变化文件零读取；新增文件只解析新文件；追加文件校验指纹后只读新增行；
+ * state.json 变化时整读并重算该会话补差记录（同 ID 替换或删除）。
+ * JSONL 删除/截断/重写与 state.json 删除安全回退单来源 replace_source；
+ * 仅删除 state.json（JSONL 未动）按 record_id 精确删除补差记录。
  */
-export async function readQoderUsageIncremental(store: UsageStore): Promise<IncrementalUsageResult> {
+export async function readQoderUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
   const source = qoderSource();
   let discovery: Discovery;
   try {
@@ -336,23 +375,11 @@ export async function readQoderUsageIncremental(store: UsageStore): Promise<Incr
   }
   const stats = emptyIncrementalStats();
 
-  // 保持旧 reader 的 sourceAvailable=false 语义（仅根目录缺失）。
   try {
     await stat(source);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return {
-      usage: {
-        harness: "qoder",
-        records: [],
-        scannedFiles: 0,
-        skippedFiles: 0,
-        source,
-        sourceAvailable: false,
-      },
-      transaction: { harness: "qoder", resetCursors: true, resetDedup: true, cursors: [] },
-      stats,
-    };
+    return unavailableSourceDelta(store, "qoder", source);
   }
 
   const previousStates = store.getSessionLogStates("qoder");
@@ -362,139 +389,247 @@ export async function readQoderUsageIncremental(store: UsageStore): Promise<Incr
   ]);
   const statePaths = new Set(discovery.stateFiles.map((meta) => meta.filePath));
   const previousByPath = new Map(previousStates.map((state) => [state.filePath, state]));
-  if (
-    previousStates.length === 0 ||
-    previousStates.some((state) => !currentPaths.has(state.filePath) || !validCursorShape(state)) ||
-    discovery.files.some((file) => !previousByPath.has(file.filePath)) ||
-    discovery.stateFiles.some((meta) => !previousByPath.has(meta.filePath))
-  ) {
-    return fullImport(discovery, stats);
+  if (previousStates.length === 0 || previousStates.some((state) => !validCursorShape(state))) {
+    return fullImportDelta(discovery, stats);
   }
 
-  const recordsById = new Map(store.readNormalizedRecords("qoder").map((record) => [record.id, record]));
-  const cursors: UsageSessionLogState[] = [];
+  const deletedPaths = previousStates
+    .filter((state) => !currentPaths.has(state.filePath))
+    .map((state) => state.filePath);
+  // statePaths 是“当前仍存在”的 state.json 集合，不能用来判断已删除文件；
+  // 按文件名拆分（仅删 state.json 时走精确删除补差记录，不触发全源重建）。
+  const deletedStatePaths = deletedPaths.filter(
+    (filePath) => path.basename(filePath) === "state.json",
+  );
+  const deletedJsonlPaths = deletedPaths.filter(
+    (filePath) => path.basename(filePath) !== "state.json",
+  );
+  // JSONL 是 state.json 聚合依赖的输入：删除/截断/重写安全回退单来源重建
+  //（v6 升级后 source_file NULL 时同样回退）。仅删除 state.json 不影响 JSONL
+  // 溯源，按 record_id 精确删除补差记录即可，无需重建。
+  if (deletedJsonlPaths.length > 0) {
+    return fullImportDelta(discovery, stats);
+  }
+
+  const deleteSourceFiles = new Set<string>();
+  const deletedCursorPaths = new Set<string>(deletedPaths);
+  const deleteRecordIds: string[] = [];
+  const upserts: DeltaRecordEntry[] = [];
+  const changedCursors: UsageSessionLogState[] = [];
+  const newFileIds: Array<{ filePath: string; recordIds: string[] }> = [];
+  const cwdsBySession = new Map<string, string[]>();
+  // 本轮 JSONL 新增/追加或出现新 cwd 的会话：即使 state.json 元数据未变，
+  // 也必须重算该会话的补差记录，否则会双算或漏解密。
+  const touchedSessions = new Set<string>();
   let skippedFiles = 0;
 
+  // 删除 state.json：按 session 精确删除补差记录（JSONL 未动，无需重建）。
+  for (const filePath of deletedStatePaths) {
+    const sessionId = path.basename(path.dirname(filePath));
+    deleteRecordIds.push(qoderStateRecordId(sessionId));
+  }
+
   // jsonl 游标里的 cwd 候选跨轮携带，供本轮变化的 state.json 解密复用。
-  const cwdsBySession = new Map<string, string[]>();
   for (const state of previousStates) {
     if (statePaths.has(state.filePath)) continue;
     const cursorState = decodeCursorState(state.parserStateJson);
     if (cursorState?.sessionId === undefined || cursorState.cwds === undefined) continue;
-    const existing = cwdsBySession.get(cursorState.sessionId) ?? [];
-    for (const cwd of cursorState.cwds) {
-      if (!existing.includes(cwd)) existing.push(cwd);
-    }
-    cwdsBySession.set(cursorState.sessionId, existing);
+    appendSessionCwds(cwdsBySession, cursorState.sessionId, cursorState.cwds);
   }
 
-  try {
-    for (const file of discovery.files) {
-      const previous = previousByPath.get(file.filePath)!;
-      if (file.size === previous.fileSize && file.mtimeMs === previous.mtimeMs) {
-        stats.unchangedFiles += 1;
-        cursors.push(previous);
-        continue;
-      }
+  for (const file of discovery.files) {
+    const previous = previousByPath.get(file.filePath);
+    if (previous === undefined) {
+      // 新增会话 JSONL：只解析新文件。
       try {
-        if (file.size === previous.fileSize || file.size < previous.cursorOffset) {
-          throw new RebuildRequired();
+        const imported = await importWholeFile(file, stats);
+        newFileIds.push({
+          filePath: file.filePath,
+          recordIds: imported.records.map((record) => record.id),
+        });
+        for (const record of imported.records) {
+          touchedSessions.add(record.sessionId);
+          upserts.push({
+            record: canonicalRecord(record),
+            sourceFile: file.filePath,
+            overwrite: "if_missing",
+          });
         }
-        const cursorState = decodeCursorState(previous.parserStateJson);
-        if (!cursorState) throw new RebuildRequired();
-
-        let prefix: Buffer = Buffer.alloc(0);
-        if (previous.cursorOffset > 0) {
-          prefix = await readRange(
-            file.filePath,
-            Math.max(0, previous.cursorOffset - 64),
-            previous.cursorOffset,
-          );
-          stats.verificationBytesRead += prefix.length;
-          if (
-            previous.tailFingerprint === null ||
-            fingerprintAt(prefix, prefix.length) !== previous.tailFingerprint
-          ) {
-            throw new RebuildRequired();
-          }
+        if (imported.cwds.sessionId !== undefined) {
+          touchedSessions.add(imported.cwds.sessionId);
         }
-
-        const delta = await readRange(file.filePath, previous.cursorOffset, file.size);
-        stats.bodyBytesRead += delta.length;
-        stats.incrementalFilesRead += 1;
-        const advanced = lastCompleteLineEnd(delta);
-        const deltaText = delta.subarray(0, advanced).toString("utf8");
-        const parsed = parseLines(deltaText, file, cursorState.lineCount);
-        for (const record of parsed.records) {
-          // 一行一条记录且无补齐语义：已入库的 request_id 直接沿用（first-wins）。
-          if (recordsById.has(record.id)) continue;
-          recordsById.set(record.id, canonicalRecord(record));
-        }
-
-        const nextOffset = previous.cursorOffset + advanced;
-        const basis = Buffer.concat([prefix, delta.subarray(0, advanced)]);
-        const cwdState = mergeCwds(
-          cursorState,
-          deltaText.split(/\r?\n/),
-          path.basename(file.name, ".jsonl"),
-        );
-        cursors.push(
-          sessionLogState(
-            "qoder",
-            file,
-            nextOffset,
-            JSON.stringify({ lineCount: cursorState.lineCount + parsed.lineCount, ...cwdState } satisfies QoderCursorState),
-            advanced > 0 ? fingerprintAt(basis, basis.length) : previous.tailFingerprint,
-          ),
-        );
-      } catch (error) {
-        if (error instanceof RebuildRequired) throw error;
-        // 读取失败保留已提交进度：不推进该文件游标，也不删除其已有记录。
-        skippedFiles += 1;
-        cursors.push(previous);
-      }
-    }
-
-    for (const meta of discovery.stateFiles) {
-      const previous = previousByPath.get(meta.filePath)!;
-      if (meta.size === previous.fileSize && meta.mtimeMs === previous.mtimeMs) {
-        stats.unchangedFiles += 1;
-        cursors.push(previous);
-        continue;
-      }
-      try {
-        // state.json 是整文件重写语义：变化即整读重算，无截断/同尺寸回退。
-        const buffer = await readRange(meta.filePath, 0, meta.size);
-        stats.bodyBytesRead += buffer.length;
-        stats.incrementalFilesRead += 1;
-        const usage = parseQoderStateContent(
-          buffer.toString("utf8"),
-          meta.sessionId,
-          qoderStateRootCandidates(meta, cwdsBySession.get(meta.sessionId)),
-        );
-        const sessionRecords = Array.from(recordsById.values()).filter(
-          (record) => record.sessionId === meta.sessionId && !isQoderStateRecord(record),
-        );
-        const record = buildQoderStateRecord(meta.sessionId, meta.project, usage, sessionRecords);
-        const recordId = qoderStateRecordId(meta.sessionId);
-        if (record === null) {
-          // 与全量 reader 口径一致：解不开 / 无需补差时补差记录不保留。
-          recordsById.delete(recordId);
-        } else {
-          recordsById.set(recordId, canonicalRecord(record));
-        }
-        if (usage === null) skippedFiles += 1;
-        cursors.push(stateCursor(meta, buffer));
+        changedCursors.push(imported.cursor);
+        appendSessionCwds(cwdsBySession, imported.cwds.sessionId, imported.cwds.cwds);
       } catch {
-        // 读取失败保留已提交进度：不推进游标，已有补差记录不动。
         skippedFiles += 1;
-        cursors.push(previous);
       }
+      continue;
     }
-  } catch (error) {
-    if (!(error instanceof RebuildRequired)) throw error;
-    return fullImport(discovery, stats);
+    if (file.size === previous.fileSize && file.mtimeMs === previous.mtimeMs) {
+      stats.unchangedFiles += 1;
+      continue;
+    }
+
+    // 截断/同尺寸重写无法安全续读；Qoder JSONL 被 state.json 聚合依赖，回退重建。
+    if (file.size <= previous.fileSize || file.size < previous.cursorOffset) {
+      return fullImportDelta(discovery, stats);
+    }
+    const cursorState = decodeCursorState(previous.parserStateJson);
+    if (!cursorState) return fullImportDelta(discovery, stats);
+
+    try {
+      let prefix: Buffer = Buffer.alloc(0);
+      if (previous.cursorOffset > 0) {
+        prefix = await readRange(
+          file.filePath,
+          Math.max(0, previous.cursorOffset - 64),
+          previous.cursorOffset,
+        );
+        stats.verificationBytesRead += prefix.length;
+        if (
+          previous.tailFingerprint === null ||
+          fingerprintAt(prefix, prefix.length) !== previous.tailFingerprint
+        ) {
+          return fullImportDelta(discovery, stats);
+        }
+      }
+
+      const delta = await readRange(file.filePath, previous.cursorOffset, file.size);
+      stats.bodyBytesRead += delta.length;
+      stats.incrementalFilesRead += 1;
+      const advanced = lastCompleteLineEnd(delta);
+      const deltaText = delta.subarray(0, advanced).toString("utf8");
+      const parsed = parseLines(deltaText, file, cursorState.lineCount);
+      for (const record of parsed.records) {
+        touchedSessions.add(record.sessionId);
+        upserts.push({
+          record: canonicalRecord(record),
+          sourceFile: file.filePath,
+          overwrite: "if_missing",
+        });
+      }
+
+      const nextOffset = previous.cursorOffset + advanced;
+      const basis = Buffer.concat([prefix, delta.subarray(0, advanced)]);
+      const cwdState = mergeCwds(
+        cursorState,
+        deltaText.split(/\r?\n/),
+        path.basename(file.name, ".jsonl"),
+      );
+      if (cwdState.sessionId !== undefined) {
+        touchedSessions.add(cwdState.sessionId);
+      }
+      changedCursors.push(
+        sessionLogState(
+          "qoder",
+          file,
+          nextOffset,
+          JSON.stringify({ lineCount: cursorState.lineCount + parsed.lineCount, ...cwdState } satisfies QoderCursorState),
+          advanced > 0 ? fingerprintAt(basis, basis.length) : previous.tailFingerprint,
+        ),
+      );
+      appendSessionCwds(cwdsBySession, cwdState.sessionId, cwdState.cwds);
+    } catch (error) {
+      if (error instanceof RebuildRequired) return fullImportDelta(discovery, stats);
+      skippedFiles += 1;
+    }
   }
 
-  return result(discovery, Array.from(recordsById.values()), skippedFiles, cursors, false, stats);
+  // state.json：变化即整文件重读并重算该会话补差记录。
+  for (const meta of discovery.stateFiles) {
+    const previous = previousByPath.get(meta.filePath);
+    if (
+      !touchedSessions.has(meta.sessionId) &&
+      previous !== undefined &&
+      meta.size === previous.fileSize &&
+      meta.mtimeMs === previous.mtimeMs
+    ) {
+      stats.unchangedFiles += 1;
+      continue;
+    }
+    try {
+      const buffer = await readRange(meta.filePath, 0, meta.size);
+      stats.bodyBytesRead += buffer.length;
+      stats.incrementalFilesRead += 1;
+      const existing = store.readNormalizedRecordsBySession("qoder", meta.sessionId);
+      const merged = new Map<string, UsageRecord>();
+      for (const record of existing) {
+        if (isQoderStateRecord(record)) continue;
+        merged.set(record.id, record);
+      }
+      for (const entry of upserts) {
+        if (entry.record.sessionId !== meta.sessionId || isQoderStateRecord(entry.record)) {
+          continue;
+        }
+        // if_missing 必须保留先见 winner；只有 always 才覆盖。
+        if (entry.overwrite !== "always" && merged.has(entry.record.id)) continue;
+        merged.set(entry.record.id, entry.record);
+      }
+      const { record, skipped } = stateRecordFor(
+        meta,
+        buffer,
+        cwdsBySession.get(meta.sessionId),
+        Array.from(merged.values()),
+      );
+      const recordId = qoderStateRecordId(meta.sessionId);
+      if (record === null) {
+        // 解不开 / 无需补差：删除已有补差记录（若存在）。
+        if (existing.some((item) => item.id === recordId)) deleteRecordIds.push(recordId);
+      } else {
+        upserts.push({ record, sourceFile: meta.filePath, overwrite: "always" });
+      }
+      if (skipped) skippedFiles += 1;
+      changedCursors.push(stateCursor(meta, buffer));
+    } catch {
+      skippedFiles += 1;
+    }
+  }
+
+  if (
+    newFilesRequireRebuild(
+      store,
+      "qoder",
+      previousStates.map((state) => state.filePath),
+      newFileIds,
+    )
+  ) {
+    return fullImportDelta(discovery, stats);
+  }
+
+  if (
+    upserts.length === 0 &&
+    deleteSourceFiles.size === 0 &&
+    deleteRecordIds.length === 0 &&
+    changedCursors.length === 0
+  ) {
+    return {
+      delta: {
+        mode: "unchanged",
+        harness: "qoder",
+        sourceSummary: summaryOf(discovery, skippedFiles),
+      },
+      stats,
+    };
+  }
+
+  return {
+    delta: {
+      mode: "incremental",
+      harness: "qoder",
+      upserts,
+      deleteSourceFiles: Array.from(deleteSourceFiles),
+      deleteRecordIds,
+      sourceSummary: summaryOf(discovery, skippedFiles),
+      changedCursors,
+      deletedCursorPaths: Array.from(deletedCursorPaths),
+    },
+    stats,
+  };
+}
+
+/** 兼容旧导出：轻量物化为完整记录集 + 等价游标事务。 */
+export async function readQoderUsageIncremental(
+  store: UsageStore,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(store, await readQoderUsageDelta(store));
 }

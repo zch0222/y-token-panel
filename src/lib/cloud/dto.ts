@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import type { UsageRecord } from "@/lib/usage";
+import type { HarnessId, UsageRecord } from "@/lib/usage";
 import {
   toCloudPayload,
   type CloudDeleteEvent,
@@ -101,6 +101,99 @@ export function computeCloudDiff(
       payloadJson: JSON.stringify(payload),
       payloadHash: entry.payloadHash,
     });
+  }
+
+  const order = (a: { occurredAt: number; harness: string; recordKey: string }, b: typeof a) =>
+    a.occurredAt - b.occurredAt ||
+    a.harness.localeCompare(b.harness) ||
+    a.recordKey.localeCompare(b.recordKey);
+  upserts.sort(order);
+  deletes.sort(order);
+  return { upserts, deletes };
+}
+
+export interface CloudDeltaInput {
+  /** 本轮本地新增/更新后的最终记录（含保留的历史成本，与落库一致）。 */
+  upserts: UsageRecord[];
+  deletes: Array<{ harness: HarnessId; id: string; timestamp: number }>;
+  /** 来源级整表替换：按来源局部投影与全量 computeCloudDiff 逐事件等价。 */
+  replacedHarnesses: Array<{ harness: HarnessId; records: UsageRecord[] }>;
+}
+
+/**
+ * 增量云同步差异：只查询本轮涉及的 (harness, record_key) 投影，O(变更数)。
+ * 与全量 computeCloudDiff 的 payload hash、delete 载荷与排序逐字段一致。
+ */
+export function computeCloudDelta(
+  input: CloudDeltaInput,
+  projectionForKeys: (
+    harness: HarnessId,
+    recordKeys: readonly string[],
+  ) => Map<string, CloudProjectionEntry>,
+  projectionForHarness: (harness: HarnessId) => Map<string, CloudProjectionEntry>,
+  secret: string,
+  uploadProject: boolean,
+): CloudDiff {
+  const upserts: CloudUpsertEvent[] = [];
+  const deletes: CloudDeleteEvent[] = [];
+  const upsertedKeys = new Set<string>();
+
+  const byHarness = new Map<HarnessId, CloudPreparedRecord[]>();
+  for (const record of input.upserts) {
+    const prepared = prepareRecord(record, secret, uploadProject);
+    const list = byHarness.get(record.harness) ?? [];
+    list.push(prepared);
+    byHarness.set(record.harness, list);
+  }
+  for (const [harness, preparedRecords] of byHarness) {
+    const projection = projectionForKeys(
+      harness,
+      preparedRecords.map((prepared) => prepared.recordKey),
+    );
+    for (const prepared of preparedRecords) {
+      const key = projectionKey(prepared.harness, prepared.recordKey);
+      upsertedKeys.add(key);
+      if (projection.get(prepared.recordKey)?.payloadHash === prepared.payloadHash) continue;
+      upserts.push({ op: "upsert", ...prepared });
+    }
+  }
+
+  const deletesByHarness = new Map<HarnessId, string[]>();
+  for (const item of input.deletes) {
+    const key = projectionKey(item.harness, recordKeyFor(secret, item));
+    if (upsertedKeys.has(key)) continue;
+    const list = deletesByHarness.get(item.harness) ?? [];
+    list.push(item.id);
+    deletesByHarness.set(item.harness, list);
+  }
+  for (const [harness, ids] of deletesByHarness) {
+    const projection = projectionForKeys(harness, ids.map((id) => recordKeyFor(secret, { harness, id })));
+    for (const id of ids) {
+      const recordKey = recordKeyFor(secret, { harness, id });
+      const entry = projection.get(recordKey);
+      if (!entry) continue;
+      const payload = deletePayload(harness, entry.occurredAt);
+      deletes.push({
+        op: "delete",
+        harness,
+        recordKey,
+        occurredAt: entry.occurredAt,
+        payload,
+        payloadJson: JSON.stringify(payload),
+        payloadHash: entry.payloadHash,
+      });
+    }
+  }
+
+  for (const replaced of input.replacedHarnesses) {
+    const diff = computeCloudDiff(
+      replaced.records,
+      projectionForHarness(replaced.harness),
+      secret,
+      uploadProject,
+    );
+    upserts.push(...diff.upserts);
+    deletes.push(...diff.deletes);
   }
 
   const order = (a: { occurredAt: number; harness: string; recordKey: string }, b: typeof a) =>

@@ -8,6 +8,9 @@ import type {
   CloudSyncState,
 } from "@/lib/cloud/types";
 import { projectionKey } from "@/lib/cloud/dto";
+import type { HarnessId } from "@/lib/usage";
+
+const PROJECTION_KEY_BATCH = 500;
 
 export const CLOUD_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS cloud_bindings (
@@ -273,6 +276,65 @@ export class CloudSyncRepository {
         { payloadHash: row.payload_hash, occurredAt: row.occurred_at },
       ]),
     );
+  }
+
+  /**
+   * 单个来源的投影（replace_source 重建时复用全量 computeCloudDiff）。
+   * 键必须与 getProjection 一致使用 projectionKey（harness\0recordKey）。
+   */
+  getProjectionForHarness(
+    streamId: string,
+    harness: HarnessId,
+  ): Map<string, CloudProjectionEntry> {
+    const rows = this.db
+      .prepare(
+        `SELECT harness, record_key, payload_hash, occurred_at
+         FROM cloud_record_projection WHERE stream_id = ? AND harness = ?`,
+      )
+      .all(streamId, harness) as unknown as Array<{
+      harness: string;
+      record_key: string;
+      payload_hash: string;
+      occurred_at: number;
+    }>;
+    return new Map(
+      rows.map((row) => [
+        projectionKey(row.harness, row.record_key),
+        { payloadHash: row.payload_hash, occurredAt: row.occurred_at },
+      ]),
+    );
+  }
+
+  /** 只读取候选 record_key 的投影（增量 upsert/delete 比对，O(变更数)）。 */
+  getProjectionForKeys(
+    streamId: string,
+    harness: HarnessId,
+    recordKeys: readonly string[],
+  ): Map<string, CloudProjectionEntry> {
+    const projection = new Map<string, CloudProjectionEntry>();
+    for (let start = 0; start < recordKeys.length; start += PROJECTION_KEY_BATCH) {
+      const batch = recordKeys.slice(start, start + PROJECTION_KEY_BATCH);
+      if (batch.length === 0) continue;
+      const rows = this.db
+        .prepare(
+          `SELECT record_key, payload_hash, occurred_at
+           FROM cloud_record_projection
+           WHERE stream_id = ? AND harness = ?
+             AND record_key IN (${batch.map(() => "?").join(",")})`,
+        )
+        .all(streamId, harness, ...batch) as unknown as Array<{
+        record_key: string;
+        payload_hash: string;
+        occurred_at: number;
+      }>;
+      for (const row of rows) {
+        projection.set(row.record_key, {
+          payloadHash: row.payload_hash,
+          occurredAt: row.occurred_at,
+        });
+      }
+    }
+    return projection;
   }
 
   countProjection(streamId: string): number {

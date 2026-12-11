@@ -6,6 +6,7 @@ import zlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readDshUsage } from "@/lib/dsh";
 import {
+  readDshUsageDelta,
   readDshUsageIncremental,
   type DshIncrementalResult,
 } from "@/lib/dsh-incremental";
@@ -312,6 +313,7 @@ describe("DSH 持久化帧级/行级增量导入", () => {
     await writeFile(path.join(newDirectory, "session.v4.jsonl"), jsonl(message("shared")));
     const incremental = await sync();
     const baseline = await readDshUsage();
+    // 新文件排在既有文件之前且含重复 ID：安全回退单源重建以保持 first-wins。
     expect(incremental.stats.rebuilds).toBe(1);
     expect(incremental.usage).toEqual(baseline);
     expect(incremental.usage.records).toHaveLength(1);
@@ -334,5 +336,44 @@ describe("DSH 持久化帧级/行级增量导入", () => {
     ]);
     expect(second.stats.framesDecoded).toBe(1);
     expect(store.getDedupKeys("dsh")).toHaveLength(2);
+  });
+
+  it("同会话多版本文件删除共享 ID 时回退单源重建，不丢失记录", async () => {
+    const directory = await sessionDirectory();
+    const v3 = path.join(directory, "session.v3.jsonl");
+    const v4 = path.join(directory, "session.v4.jsonl");
+    await writeFile(v3, jsonl(message("shared")));
+    await writeFile(v4, jsonl(message("shared")));
+    const cold = await readDshUsageDelta(store);
+    store.commitDeltas([cold.delta], now);
+
+    await rm(v3);
+    const deleted = await readDshUsageDelta(store);
+    // 同会话仍存在 v4：局部删除会丢掉 v3 作为 winner 的共享记录，必须重建。
+    expect(deleted.delta.mode).toBe("replace_source");
+    store.commitDeltas([deleted.delta], now);
+    expect(store.readNormalizedRecords("dsh").map((record) => record.id)).toEqual([
+      "dsh:shared",
+    ]);
+    expect((await readDshUsage()).records).toEqual(store.readNormalizedRecords("dsh"));
+  });
+
+  it("来源目录消失：首轮清理，次轮返回 unchanged 命中零变化快速路径", async () => {
+    const directory = await sessionDirectory();
+    await writeFile(path.join(directory, "session.v4.jsonl"), jsonl(message("one")));
+    await sync();
+
+    await rm(path.join(process.env.DSH_HOME!, "sessions"), { recursive: true, force: true });
+
+    const first = await readDshUsageDelta(store);
+    expect(first.delta.mode).toBe("replace_source");
+    store.commitDeltas([first.delta], now);
+    expect(store.getSourceRows().get("dsh")).toMatchObject({
+      recordCount: 0,
+      sourceAvailable: false,
+    });
+
+    const second = await readDshUsageDelta(store);
+    expect(second.delta.mode).toBe("unchanged");
   });
 });

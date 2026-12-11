@@ -1,32 +1,53 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessId, UsageResponse, UsageRecord } from "@/lib/usage";
 import { UsageStore, type UsageIncrementalCommit } from "@/lib/usage-store";
-import type { IncrementalUsageResult } from "@/lib/incremental-core";
-import { readAntigravityUsageIncremental } from "@/lib/antigravity-incremental";
-import { readClaudeUsageIncremental } from "@/lib/claude-incremental";
-import { readCodexUsageIncremental } from "@/lib/codex-incremental";
-import { readDshUsageIncremental } from "@/lib/dsh-incremental";
-import { readQoderUsageIncremental } from "@/lib/qoder-incremental";
 import {
+  emptyIncrementalStats,
+  type IncrementalDeltaResult,
+  type IncrementalUsageResult,
+} from "@/lib/incremental-core";
+import {
+  readAntigravityUsageDelta,
+  readAntigravityUsageIncremental,
+} from "@/lib/antigravity-incremental";
+import { readClaudeUsageDelta, readClaudeUsageIncremental } from "@/lib/claude-incremental";
+import { readCodexUsageDelta, readCodexUsageIncremental } from "@/lib/codex-incremental";
+import { readDshUsageDelta, readDshUsageIncremental } from "@/lib/dsh-incremental";
+import { readQoderUsageDelta, readQoderUsageIncremental } from "@/lib/qoder-incremental";
+import {
+  readCodeBuddyUsageDelta,
   readCodeBuddyUsageIncremental,
+  readKcodeUsageDelta,
   readKcodeUsageIncremental,
+  readPiDesktopUsageDelta,
   readPiDesktopUsageIncremental,
+  readWorkBuddyUsageDelta,
   readWorkBuddyUsageIncremental,
 } from "@/lib/wholefile-incremental";
 import { readDevinUsage } from "@/lib/devin";
-import { readDevinUsageIncremental } from "@/lib/devin-incremental";
+import { readDevinUsageDelta, readDevinUsageIncremental } from "@/lib/devin-incremental";
 import { readOpenCodeUsage } from "@/lib/opencode";
 import { readZcodeUsage } from "@/lib/zcode";
-import { readSqliteSourceIncremental } from "@/lib/sqlite-incremental";
+import {
+  readSqliteSourceDelta,
+  readSqliteSourceIncremental,
+} from "@/lib/sqlite-incremental";
 import { readStepCodeUsage } from "@/lib/stepcode";
-import { readStepCodeUsageIncremental } from "@/lib/stepcode-incremental";
-import { scanUsageForStorage, type UsageReader } from "@/lib/usage-scanner";
+import {
+  readStepCodeUsageDelta,
+  readStepCodeUsageIncremental,
+} from "@/lib/stepcode-incremental";
+import {
+  scanUsageDeltasForStorage,
+  scanUsageForStorage,
+  type UsageReader,
+} from "@/lib/usage-scanner";
 
 vi.mock("@/lib/devin", () => ({ readDevinUsage: vi.fn() }));
-vi.mock("@/lib/devin-incremental", () => ({ readDevinUsageIncremental: vi.fn() }));
-vi.mock("@/lib/sqlite-incremental", () => ({ readSqliteSourceIncremental: vi.fn() }));
+vi.mock("@/lib/devin-incremental", () => ({ readDevinUsageIncremental: vi.fn(), readDevinUsageDelta: vi.fn() }));
+vi.mock("@/lib/sqlite-incremental", () => ({ readSqliteSourceIncremental: vi.fn(), readSqliteSourceDelta: vi.fn() }));
 vi.mock("@/lib/antigravity", () => ({ readAntigravityUsage: vi.fn() }));
-vi.mock("@/lib/antigravity-incremental", () => ({ readAntigravityUsageIncremental: vi.fn() }));
+vi.mock("@/lib/antigravity-incremental", () => ({ readAntigravityUsageIncremental: vi.fn(), readAntigravityUsageDelta: vi.fn() }));
 vi.mock("@/lib/claude", () => ({ readClaudeUsage: vi.fn() }));
 vi.mock("@/lib/codebuddy", () => ({ readCodeBuddyUsage: vi.fn() }));
 vi.mock("@/lib/codex", () => ({ readCodexUsage: vi.fn() }));
@@ -44,16 +65,20 @@ vi.mock("@/lib/zcode", () => ({
   resolveZcodeDatabasePath: vi.fn(async () => "/tmp/zcode.db"),
 }));
 vi.mock("@/lib/stepcode", () => ({ readStepCodeUsage: vi.fn() }));
-vi.mock("@/lib/stepcode-incremental", () => ({ readStepCodeUsageIncremental: vi.fn() }));
-vi.mock("@/lib/claude-incremental", () => ({ readClaudeUsageIncremental: vi.fn() }));
-vi.mock("@/lib/codex-incremental", () => ({ readCodexUsageIncremental: vi.fn() }));
-vi.mock("@/lib/dsh-incremental", () => ({ readDshUsageIncremental: vi.fn() }));
-vi.mock("@/lib/qoder-incremental", () => ({ readQoderUsageIncremental: vi.fn() }));
+vi.mock("@/lib/stepcode-incremental", () => ({ readStepCodeUsageIncremental: vi.fn(), readStepCodeUsageDelta: vi.fn() }));
+vi.mock("@/lib/claude-incremental", () => ({ readClaudeUsageIncremental: vi.fn(), readClaudeUsageDelta: vi.fn() }));
+vi.mock("@/lib/codex-incremental", () => ({ readCodexUsageIncremental: vi.fn(), readCodexUsageDelta: vi.fn() }));
+vi.mock("@/lib/dsh-incremental", () => ({ readDshUsageIncremental: vi.fn(), readDshUsageDelta: vi.fn() }));
+vi.mock("@/lib/qoder-incremental", () => ({ readQoderUsageIncremental: vi.fn(), readQoderUsageDelta: vi.fn() }));
 vi.mock("@/lib/wholefile-incremental", () => ({
   readCodeBuddyUsageIncremental: vi.fn(),
   readKcodeUsageIncremental: vi.fn(),
   readPiDesktopUsageIncremental: vi.fn(),
   readWorkBuddyUsageIncremental: vi.fn(),
+  readCodeBuddyUsageDelta: vi.fn(),
+  readKcodeUsageDelta: vi.fn(),
+  readPiDesktopUsageDelta: vi.fn(),
+  readWorkBuddyUsageDelta: vi.fn(),
 }));
 
 describe("scanUsageForStorage 来源错误隔离", () => {
@@ -356,5 +381,115 @@ describe("scanUsageForStorage 来源错误隔离", () => {
       expect(result.usage.sources[0]?.harness).toBe("codex");
       expect(result.usage.records.map((item) => item.id)).toEqual(["codex-1"]);
     });
+  });
+});
+
+describe("scanUsageDeltasForStorage", () => {
+  let store: UsageStore;
+
+  function record(id: string, harness: HarnessId): UsageRecord {
+    return {
+      id,
+      requestId: id,
+      sessionId: "session-a",
+      harness,
+      project: "demo",
+      model: "gpt-test",
+      provider: "OpenAI",
+      timestamp: 1000,
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalTokens: 15,
+      inputTokenSemantics: "fresh",
+      hasTokenUsage: true,
+      credits: 0,
+      hasCredit: false,
+      status: "success",
+    };
+  }
+
+  function deltaOf(harness: HarnessId): IncrementalDeltaResult {
+    return {
+      delta: {
+        mode: "unchanged",
+        harness,
+        sourceSummary: {
+          scannedFiles: 1,
+          skippedFiles: 0,
+          source: `/tmp/${harness}`,
+          sourceAvailable: true,
+        },
+      },
+      stats: emptyIncrementalStats(),
+    };
+  }
+
+  beforeEach(() => {
+    store = new UsageStore(":memory:");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    store.close();
+    vi.restoreAllMocks();
+  });
+
+  it("单来源只运行目标 delta，不触碰其他来源", async () => {
+    vi.mocked(readDshUsageDelta).mockResolvedValue(deltaOf("dsh"));
+    const result = await scanUsageDeltasForStorage(store, "dsh");
+    expect(result.deltas).toHaveLength(1);
+    expect(result.deltas[0]?.harness).toBe("dsh");
+    expect(readDshUsageDelta).toHaveBeenCalledTimes(1);
+    expect(readClaudeUsageDelta).not.toHaveBeenCalled();
+    expect(readCodeBuddyUsageDelta).not.toHaveBeenCalled();
+    expect(readSqliteSourceDelta).not.toHaveBeenCalled();
+  });
+
+  it("全量扫描省略失败来源，提交后其数据与游标保持不动", async () => {
+    store.commitDeltas([
+      {
+        mode: "replace_source",
+        harness: "claude",
+        records: [{ record: record("claude-1", "claude"), sourceFile: "/tmp/claude" }],
+        sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+        cursors: [],
+        resetDedup: true,
+      },
+    ], 1);
+
+    const mocks: Array<
+      [HarnessId, { mockResolvedValue(value: IncrementalDeltaResult): unknown }]
+    > = [
+      ["codebuddy", vi.mocked(readCodeBuddyUsageDelta)],
+      ["workbuddy", vi.mocked(readWorkBuddyUsageDelta)],
+      ["qoder", vi.mocked(readQoderUsageDelta)],
+      ["kcode", vi.mocked(readKcodeUsageDelta)],
+      ["codex", vi.mocked(readCodexUsageDelta)],
+      ["dsh", vi.mocked(readDshUsageDelta)],
+      ["antigravity", vi.mocked(readAntigravityUsageDelta)],
+      ["pidesktop", vi.mocked(readPiDesktopUsageDelta)],
+      ["devin", vi.mocked(readDevinUsageDelta)],
+      ["stepcode", vi.mocked(readStepCodeUsageDelta)],
+    ];
+    for (const [harness, mock] of mocks) {
+      mock.mockResolvedValue(deltaOf(harness));
+    }
+    vi.mocked(readSqliteSourceDelta).mockImplementation(async (_store, harness) =>
+      deltaOf(harness),
+    );
+    vi.mocked(readClaudeUsageDelta).mockRejectedValue(new Error("claude down"));
+
+    const result = await scanUsageDeltasForStorage(store);
+    expect(result.deltas).toHaveLength(12);
+    expect(result.deltas.map((delta) => delta.harness)).not.toContain("claude");
+    expect(vi.mocked(console.error)).toHaveBeenCalledWith(
+      expect.stringContaining("claude"),
+      expect.any(Error),
+    );
+
+    store.commitDeltas(result.deltas, 2);
+    expect(store.readNormalizedRecords("claude").map((item) => item.id)).toEqual(["claude-1"]);
   });
 });

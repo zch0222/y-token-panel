@@ -11,8 +11,10 @@ import {
 import {
   canonicalRecord,
   emptyIncrementalStats,
-  sortUsageRecords,
-  type IncrementalStats,
+  materializeIncrementalResult,
+  unavailableSourceDelta,
+  type DeltaRecordEntry,
+  type IncrementalDeltaResult,
   type IncrementalUsageResult,
 } from "@/lib/incremental-core";
 import {
@@ -23,24 +25,23 @@ import {
 } from "@/lib/sqlite-incremental";
 import type { UsageRecord } from "@/lib/usage";
 import type {
-  UsageIncrementalCommit,
   UsageSessionLogState,
   UsageStore,
 } from "@/lib/usage-store";
 
 /**
- * Devin（sessions.db）增量读取（P0）。
+ * Devin（sessions.db）增量读取（P0/P1）。
  *
  * 全量 reader 每轮扫描 348MB 库、在 SQLite 内解析 233MB chat_message 并回传
  * 全部行到 JS 二次 JSON.parse（~1s/轮）。这里用 message_nodes 自增主键
- * `row_id` 做游标：文件/WAL 元数据未变化时直接返回已提交记录；有变化时先做
- * O(1) 锚点校验，再从 `row_id > 游标` 读取新增行。
+ * `row_id` 做游标：文件/WAL 元数据未变化时直接返回 unchanged；有变化时先做
+ * O(1) 锚点校验，再从 `row_id > 游标` 读取新增行（只产出新增 upserts）。
  *
  * 正确性边界（与全量 reader 对齐）：
  * - compaction 会为同一 (session_id, request_id) 追加副本行，row_id 天然更晚；
- *   合并时已入库的 id 优先，保持 first-wins（保留最早一行的时间戳）。
+ *   `if_missing` 保持 first-wins（保留最早一行的时间戳）。
  * - 库被清空/重建/VACUUM 导致 row_id 重排、锚点行消失或历史行被删时，
- *   `nodeCount` 与锚点校验会失配，自动回退单来源全量重建。
+ *   `nodeCount` 与锚点校验会失配，自动回退单来源 replace_source。
  * - session_store=files 时 SQLite 不再更新（陈旧数据），按来源不可用处理。
  */
 
@@ -99,31 +100,21 @@ function cursorStateJson(
   return JSON.stringify(state);
 }
 
-function unavailableResult(source: string, skippedFiles = 0): IncrementalUsageResult {
-  return {
-    usage: {
-      harness: "devin",
-      records: [],
-      scannedFiles: 0,
-      skippedFiles,
-      source,
-      sourceAvailable: false,
-    },
-    transaction: { harness: "devin", resetCursors: true, resetDedup: true, cursors: [] },
-    stats: emptyIncrementalStats(),
-  };
+function unavailableDelta(
+  store: UsageStore,
+  source: string,
+  skippedFiles = 0,
+): IncrementalDeltaResult {
+  return unavailableSourceDelta(store, "devin", source, skippedFiles);
 }
 
-function result(
-  records: UsageRecord[],
+function buildCursor(
   source: string,
-  sessionCount: number,
   stamp: SqliteFileStamp,
   anchor: NodeAnchorRow | undefined,
   nodeCount: number,
-  reset: boolean,
-  stats: IncrementalStats,
-): IncrementalUsageResult {
+  sessionCount: number,
+): UsageSessionLogState {
   const cursor = sqliteCursorState(
     "devin",
     source,
@@ -133,25 +124,7 @@ function result(
   // stamp 不可短路时（如 -shm 正在撕裂写）仍保留 row_id 游标以便下轮继续走
   // O(1) 增量，但清空尾部指纹，确保下轮不会跳过打开库校验。
   if (!stamp.shortCircuitable) cursor.tailFingerprint = null;
-  const cursors: UsageSessionLogState[] = [cursor];
-  const transaction: UsageIncrementalCommit = {
-    harness: "devin",
-    resetCursors: reset,
-    resetDedup: reset,
-    cursors,
-  };
-  return {
-    usage: {
-      harness: "devin",
-      records: sortUsageRecords(records),
-      scannedFiles: sessionCount,
-      skippedFiles: 0,
-      source,
-      sourceAvailable: true,
-    },
-    transaction,
-    stats,
-  };
+  return cursor;
 }
 
 function countSessions(records: UsageRecord[]): number {
@@ -162,20 +135,21 @@ function countSessions(records: UsageRecord[]): number {
   return sessions.size;
 }
 
-export async function readDevinUsageIncremental(
-  store: UsageStore,
-): Promise<IncrementalUsageResult> {
+/**
+ * Devin Delta：unchanged / incremental（仅新增行）/ replace_source（单来源重建）。
+ */
+export async function readDevinUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
   const stats = emptyIncrementalStats();
   const { source, fileStoreActive } = await resolveDevinSource();
-  if (fileStoreActive) return unavailableResult(source);
+  if (fileStoreActive) return unavailableDelta(store, source);
   try {
     await access(source);
   } catch {
-    return unavailableResult(source);
+    return unavailableDelta(store, source);
   }
 
   const stamp = await statSqliteFiles(source);
-  if (stamp === null) return unavailableResult(source);
+  if (stamp === null) return unavailableDelta(store, source);
 
   const previous = store
     .getSessionLogStates("devin")
@@ -197,19 +171,15 @@ export async function readDevinUsageIncremental(
     if (row?.sourceAvailable === true && row.source === source) {
       stats.unchangedFiles = 1;
       return {
-        usage: {
+        delta: {
+          mode: "unchanged",
           harness: "devin",
-          records: store.readNormalizedRecords("devin"),
-          scannedFiles: row.scannedFiles,
-          skippedFiles: row.skippedFiles,
-          source: row.source,
-          sourceAvailable: true,
-        },
-        transaction: {
-          harness: "devin",
-          resetCursors: false,
-          resetDedup: false,
-          cursors: [previous],
+          sourceSummary: {
+            scannedFiles: row.scannedFiles,
+            skippedFiles: row.skippedFiles,
+            source: row.source,
+            sourceAvailable: true,
+          },
         },
         stats,
       };
@@ -221,7 +191,7 @@ export async function readDevinUsageIncremental(
     ({ DatabaseSync } = await import("node:sqlite"));
   } catch (error) {
     console.error("Devin usage skipped: node:sqlite unavailable", error);
-    return unavailableResult(source);
+    return unavailableDelta(store, source);
   }
 
   let db;
@@ -229,7 +199,7 @@ export async function readDevinUsageIncremental(
     db = new DatabaseSync(source, { readOnly: true });
   } catch (error) {
     console.error("Devin usage skipped: cannot open sqlite db", error);
-    return unavailableResult(source, 1);
+    return unavailableDelta(store, source, 1);
   }
 
   let inTransaction = false;
@@ -267,38 +237,80 @@ export async function readDevinUsageIncremental(
       }
     }
 
+    const existingRow = store.getSourceRows().get("devin");
     if (canAppend && previousState !== null) {
+      if (maxRowId === previousState.lastRowId) {
+        // 仅文件戳变化、无新增行：推进游标但不触发 revision 变化。
+        const sessionCount = previousState.sessionCount;
+        return {
+          delta: {
+            mode: "unchanged",
+            harness: "devin",
+            sourceSummary: {
+              scannedFiles: sessionCount,
+              skippedFiles: 0,
+              source,
+              sourceAvailable: true,
+            },
+            changedCursors: [
+              buildCursor(source, stamp, maxRow, nodeCount, sessionCount),
+            ],
+          },
+          stats,
+        };
+      }
+
       // 上界固定本轮快照的 maxRowId：游标推进与返回行严格同版本。
-      const rows =
-        maxRowId > previousState.lastRowId
-          ? db.prepare(DEVIN_INCREMENTAL_USAGE_SQL).all(previousState.lastRowId, maxRowId)
-          : [];
-      const recordsById = new Map(
-        store.readNormalizedRecords("devin").map((record) => [record.id, record]),
-      );
-      let appended = 0;
+      const rows = db.prepare(DEVIN_INCREMENTAL_USAGE_SQL).all(previousState.lastRowId, maxRowId);
+      const recordsById = new Map<string, UsageRecord>();
       for (const row of rows) {
         const record = parseDevinMessageRow(row as unknown as DevinMessageRow);
         if (!record || recordsById.has(record.id)) continue;
-        // 与 DB 读回/全量扫描统一键序，避免独立调用时内容哈希跨轮漂移。
         recordsById.set(record.id, canonicalRecord(record));
-        appended += 1;
+      }
+      const candidateIds = Array.from(recordsById.keys());
+      const existingKeys = store.filterExistingDedupKeys("devin", candidateIds);
+      const upserts: DeltaRecordEntry[] = [];
+      for (const [id, record] of recordsById) {
+        if (existingKeys.has(id)) continue;
+        upserts.push({ record, sourceFile: source, overwrite: "if_missing" });
+      }
+      const newSessionIds = new Set(
+        upserts.map((entry) => entry.record.sessionId).filter((sessionId) => sessionId !== ""),
+      );
+      let scannedFiles = existingRow?.scannedFiles ?? previousState.sessionCount;
+      if (newSessionIds.size > 0) {
+        const knownSessions = store.readSessionProjects("devin");
+        let added = 0;
+        for (const sessionId of newSessionIds) {
+          if (!knownSessions.has(sessionId)) added += 1;
+        }
+        scannedFiles += added;
       }
       stats.incrementalFilesRead += 1;
       console.info(
-        `[usage] devin 增量读取：新增 ${appended} 条（message_nodes + ${rows.length} 行）`,
+        `[usage] devin 增量读取：新增 ${upserts.length} 条（message_nodes + ${rows.length} 行）`,
       );
-      const records = Array.from(recordsById.values());
-      return result(
-        records,
-        source,
-        countSessions(records),
-        stamp,
-        maxRow,
-        nodeCount,
-        false,
+      return {
+        delta: {
+          mode: "incremental",
+          harness: "devin",
+          upserts,
+          deleteSourceFiles: [],
+          deleteRecordIds: [],
+          sourceSummary: {
+            scannedFiles,
+            skippedFiles: 0,
+            source,
+            sourceAvailable: true,
+          },
+          changedCursors: [
+            buildCursor(source, stamp, maxRow, nodeCount, scannedFiles),
+          ],
+          deletedCursorPaths: [],
+        },
         stats,
-      );
+      };
     }
 
     // 冷导入、库重建、历史行被删或游标缺失：单来源全量重建。
@@ -306,10 +318,25 @@ export async function readDevinUsageIncremental(
     const { records, sessionCount } = collectDevinUsage(rows);
     stats.fullFilesRead += 1;
     stats.rebuilds += 1;
-    return result(records, source, sessionCount, stamp, maxRow, nodeCount, true, stats);
+    return {
+      delta: {
+        mode: "replace_source",
+        harness: "devin",
+        records: records.map((record) => ({ record: canonicalRecord(record), sourceFile: source })),
+        sourceSummary: {
+          scannedFiles: sessionCount,
+          skippedFiles: 0,
+          source,
+          sourceAvailable: true,
+        },
+        cursors: [buildCursor(source, stamp, maxRow, nodeCount, sessionCount)],
+        resetDedup: true,
+      },
+      stats,
+    };
   } catch (error) {
     console.error("Devin usage skipped: query failed", error);
-    return unavailableResult(source, 1);
+    return unavailableDelta(store, source, 1);
   } finally {
     if (inTransaction) {
       try {
@@ -321,3 +348,12 @@ export async function readDevinUsageIncremental(
     db.close();
   }
 }
+
+/** 兼容旧导出：轻量物化为完整记录集 + 等价游标事务。 */
+export async function readDevinUsageIncremental(
+  store: UsageStore,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(store, await readDevinUsageDelta(store));
+}
+
+export { countSessions };

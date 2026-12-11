@@ -9,10 +9,15 @@ import {
   fingerprintAt,
   lastCompleteLineEnd,
   mapBounded,
+  materializeIncrementalResult,
+  unavailableSourceDelta,
+  newFilesRequireRebuild,
   readRange,
   sessionLogState,
-  sortUsageRecords,
   validCursorShape,
+  type DeltaRecordEntry,
+  type HarnessSourceSummary,
+  type IncrementalDeltaResult,
   type IncrementalFileBase,
   type IncrementalStats,
   type IncrementalUsageResult,
@@ -41,9 +46,8 @@ import {
 } from "@/lib/kcode-session";
 import { workBuddySource } from "@/lib/workbuddy";
 import { parseWorkBuddySession } from "@/lib/workbuddy-session";
-import { getProjectLabel, type HarnessId, type HarnessUsage, type UsageRecord } from "@/lib/usage";
+import { getProjectLabel, type HarnessId, type UsageRecord } from "@/lib/usage";
 import type {
-  UsageIncrementalCommit,
   UsageSessionLogState,
   UsageStore,
 } from "@/lib/usage-store";
@@ -74,6 +78,10 @@ export interface WholeFileHarnessConfig<F extends IncrementalFileBase> {
   harness: HarnessId;
   discover(): Promise<WholeFileDiscovery<F>>;
   parseFile(file: F, content: string): UsageRecord[];
+  /** 存在跨文件 fork/依赖副本（StepCode）：单文件删改安全回退单源重建。 */
+  crossFile?: boolean;
+  /** 项目名来自文件外元数据（Antigravity）：未变化文件也可能需要重贴标签。 */
+  sessionProjectOf?(file: F): { sessionId: string; project: string } | undefined;
 }
 
 function auxiliaryCursor(
@@ -93,31 +101,38 @@ function auxiliaryCursor(
   };
 }
 
-function result<F extends IncrementalFileBase>(
-  config: WholeFileHarnessConfig<F>,
+function sourceSummaryOf<F extends IncrementalFileBase>(
   discovery: WholeFileDiscovery<F>,
-  records: UsageRecord[],
   skippedFiles: number,
-  cursors: UsageSessionLogState[],
-  reset: boolean,
-  stats: IncrementalStats,
-): IncrementalUsageResult {
-  sortUsageRecords(records);
-  const usage: HarnessUsage = {
-    harness: config.harness,
-    records,
+): HarnessSourceSummary {
+  return {
     scannedFiles: discovery.scannedFiles,
     skippedFiles: discovery.skippedFiles + skippedFiles,
     source: discovery.source,
     sourceAvailable: true,
   };
-  const transaction: UsageIncrementalCommit = {
-    harness: config.harness,
-    resetCursors: reset,
-    resetDedup: reset,
-    cursors,
-  };
-  return { usage, transaction, stats };
+}
+
+/** 伴随文件与上一轮一致才放行；出现 / 消失 / 变化都来源级重建。 */
+function verifyAuxiliaries(
+  previousByPath: Map<string, UsageSessionLogState>,
+  auxiliaries: WholeFileAuxiliary[],
+): void {
+  for (const aux of auxiliaries) {
+    const previous = previousByPath.get(aux.filePath);
+    if (aux.size === null) {
+      if (previous) throw new RebuildRequired();
+      continue;
+    }
+    if (
+      !previous ||
+      previous.fileSize !== aux.size ||
+      previous.mtimeMs !== aux.mtimeMs ||
+      previous.tailFingerprint !== aux.fingerprint
+    ) {
+      throw new RebuildRequired();
+    }
+  }
 }
 
 /** 读取并解析单个文件；读取或解析失败返回 null（由调用方按 skipped 处理）。 */
@@ -147,21 +162,20 @@ async function loadWholeFile<F extends IncrementalFileBase>(
   };
 }
 
-async function fullImport<F extends IncrementalFileBase>(
+/** 冷导入 / 来源级重建：仅替换该 1 个来源，每条记录携带 sourceFile。 */
+async function fullImportDelta<F extends IncrementalFileBase>(
   config: WholeFileHarnessConfig<F>,
   discovery: WholeFileDiscovery<F>,
   stats: IncrementalStats,
-): Promise<IncrementalUsageResult> {
-  // 冷导入按 FILE_IO_CONCURRENCY 有界并发读取/解析（M5）；去重与游标推进
-  // 仍按文件序串行，first-wins 与全量 reader 口径不变。
+): Promise<IncrementalDeltaResult> {
   const loaded = await mapBounded(discovery.files, FILE_IO_CONCURRENCY, async (file) => {
     try {
-      return await loadWholeFile(config, file, stats);
+      return { file, ...(await loadWholeFile(config, file, stats)) };
     } catch {
       return null;
     }
   });
-  const records: UsageRecord[] = [];
+  const records: Array<{ record: UsageRecord; sourceFile: string | null }> = [];
   const cursors: UsageSessionLogState[] = [];
   const seen = new Set<string>();
   let skippedFiles = 0;
@@ -173,7 +187,7 @@ async function fullImport<F extends IncrementalFileBase>(
     for (const record of item.records) {
       if (seen.has(record.id)) continue;
       seen.add(record.id);
-      records.push(canonicalRecord(record));
+      records.push({ record: canonicalRecord(record), sourceFile: item.file.filePath });
     }
     cursors.push(item.cursor);
   }
@@ -182,42 +196,29 @@ async function fullImport<F extends IncrementalFileBase>(
     cursors.push(auxiliaryCursor(config.harness, aux));
   }
   stats.rebuilds += 1;
-  return result(config, discovery, records, skippedFiles, cursors, true, stats);
-}
-
-/** 伴随文件与上一轮一致才放行；出现 / 消失 / 变化都来源级重建。 */
-function verifyAuxiliaries(
-  previousByPath: Map<string, UsageSessionLogState>,
-  auxiliaries: WholeFileAuxiliary[],
-): void {
-  for (const aux of auxiliaries) {
-    const previous = previousByPath.get(aux.filePath);
-    if (aux.size === null) {
-      if (previous) throw new RebuildRequired();
-      continue;
-    }
-    if (
-      !previous ||
-      previous.fileSize !== aux.size ||
-      previous.mtimeMs !== aux.mtimeMs ||
-      previous.tailFingerprint !== aux.fingerprint
-    ) {
-      throw new RebuildRequired();
-    }
-  }
+  return {
+    delta: {
+      mode: "replace_source",
+      harness: config.harness,
+      records,
+      sourceSummary: sourceSummaryOf(discovery, skippedFiles),
+      cursors,
+      resetDedup: true,
+    },
+    stats,
+  };
 }
 
 /**
- * 整读型增量引擎：未变化文件零读取；变化文件整文件重读（parser 依赖游标
- * 之前的父链 / last-wins / 状态机上下文，字节续读会丢失口径）；已入库的
- * 同 ID 记录被本轮解析结果替换（覆盖 last-wins 补写与计时补齐），新记录
- * 按 in-round first-wins 跨文件去重。文件集变化、伴随文件变化、同尺寸
- * 元数据变化、截断或游标前指纹失配都回退来源级重建。
+ * 整读型 Delta 引擎：未变化文件零读取；新增文件只解析新文件（不再全源重建）；
+ * 变化文件整文件重读（parser 依赖游标前的父链 / last-wins / 状态机上下文）；
+ * 安全来源的单文件删除/重写按 source_file 局部删除 + 重读，跨文件依赖来源
+ * （StepCode）安全回退单来源 replace_source。伴随文件变化仍触发单来源重建。
  */
-export async function readWholeFileUsageIncremental<F extends IncrementalFileBase>(
+export async function readWholeFileUsageDelta<F extends IncrementalFileBase>(
   store: UsageStore,
   config: WholeFileHarnessConfig<F>,
-): Promise<IncrementalUsageResult> {
+): Promise<IncrementalDeltaResult> {
   const discovery = await config.discover();
   const stats = emptyIncrementalStats();
 
@@ -225,18 +226,7 @@ export async function readWholeFileUsageIncremental<F extends IncrementalFileBas
     await stat(discovery.source);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return {
-      usage: {
-        harness: config.harness,
-        records: [],
-        scannedFiles: 0,
-        skippedFiles: 0,
-        source: discovery.source,
-        sourceAvailable: false,
-      },
-      transaction: { harness: config.harness, resetCursors: true, resetDedup: true, cursors: [] },
-      stats,
-    };
+    return unavailableSourceDelta(store, config.harness, discovery.source);
   }
 
   const previousStates = store.getSessionLogStates(config.harness);
@@ -250,66 +240,58 @@ export async function readWholeFileUsageIncremental<F extends IncrementalFileBas
       verifyAuxiliaries(previousByPath, discovery.auxiliaries);
     } catch (error) {
       if (!(error instanceof RebuildRequired)) throw error;
-      return fullImport(config, discovery, stats);
+      return fullImportDelta(config, discovery, stats);
     }
   }
 
-  if (
-    previousStates.length === 0 ||
-    previousFileStates.length !== discovery.files.length ||
-    previousFileStates.some((state) => !currentPaths.has(state.filePath) || !validCursorShape(state)) ||
-    discovery.files.some((file) => !previousByPath.has(file.filePath))
-  ) {
-    return fullImport(config, discovery, stats);
+  if (previousStates.length === 0) return fullImportDelta(config, discovery, stats);
+  if (previousFileStates.some((state) => !validCursorShape(state))) {
+    return fullImportDelta(config, discovery, stats);
   }
 
-  const recordsById = new Map(
-    store.readNormalizedRecords(config.harness).map((record) => [record.id, record]),
-  );
-  const seen = new Set<string>();
-  const cursors: UsageSessionLogState[] = [];
+  const deletedPaths = previousFileStates
+    .filter((state) => !currentPaths.has(state.filePath))
+    .map((state) => state.filePath);
+  // 跨文件依赖来源或 v6 升级后首次删改（source_file 仍为 NULL）：
+  // 安全回退单来源重建，顺便补齐溯源列。
+  if (
+    deletedPaths.length > 0 &&
+    (config.crossFile === true || store.hasNullSourceFile(config.harness))
+  ) {
+    return fullImportDelta(config, discovery, stats);
+  }
+
+  const deleteSourceFiles = new Set<string>(deletedPaths);
+  const deletedCursorPaths = new Set<string>(deletedPaths);
+  const upserts: DeltaRecordEntry[] = [];
+  const changedCursors: UsageSessionLogState[] = [];
+  const newFileIds: Array<{ filePath: string; recordIds: string[] }> = [];
   let skippedFiles = 0;
 
-  try {
-    for (const file of discovery.files) {
-      const previous = previousByPath.get(file.filePath)!;
-      if (file.size === previous.fileSize && file.mtimeMs === previous.mtimeMs) {
-        stats.unchangedFiles += 1;
-        cursors.push(previous);
-        continue;
-      }
-      try {
-        if (file.size === previous.fileSize || file.size < previous.cursorOffset) {
-          throw new RebuildRequired();
-        }
-        if (previous.cursorOffset > 0) {
-          const prefix = await readRange(
-            file.filePath,
-            Math.max(0, previous.cursorOffset - 64),
-            previous.cursorOffset,
-          );
-          stats.verificationBytesRead += prefix.length;
-          if (
-            previous.tailFingerprint === null ||
-            fingerprintAt(prefix, prefix.length) !== previous.tailFingerprint
-          ) {
-            throw new RebuildRequired();
-          }
-        }
+  const parseAndCollect = (file: F, buffer: Buffer, overwrite: "if_missing" | "always"): string[] => {
+    const ids: string[] = [];
+    for (const record of config.parseFile(file, buffer.toString("utf8"))) {
+      const canonical = canonicalRecord(record);
+      ids.push(canonical.id);
+      upserts.push({ record: canonical, sourceFile: file.filePath, overwrite });
+    }
+    return ids;
+  };
 
-        // 前缀校验通过后整文件重读：parser 需要游标之前的完整上下文。读取
-        // 仍以 stat 尺寸为界，读取期间的追加字节由下一轮按新元数据补入。
+  for (const file of discovery.files) {
+    const previous = previousByPath.get(file.filePath);
+    if (previous === undefined) {
+      // 新增会话文件（日常 99% 的文件集变更）：只解析该文件，不触发全源重建。
+      try {
         const buffer = await readRange(file.filePath, 0, file.size);
         stats.bodyBytesRead += buffer.length;
-        stats.incrementalFilesRead += 1;
-        for (const record of config.parseFile(file, buffer.toString("utf8"))) {
-          const candidate = canonicalRecord(record);
-          if (seen.has(candidate.id)) continue;
-          seen.add(candidate.id);
-          recordsById.set(candidate.id, candidate);
-        }
+        stats.fullFilesRead += 1;
+        newFileIds.push({
+          filePath: file.filePath,
+          recordIds: parseAndCollect(file, buffer, "if_missing"),
+        });
         const cursorOffset = lastCompleteLineEnd(buffer);
-        cursors.push(
+        changedCursors.push(
           sessionLogState(
             config.harness,
             file,
@@ -318,32 +300,142 @@ export async function readWholeFileUsageIncremental<F extends IncrementalFileBas
             fingerprintAt(buffer, cursorOffset),
           ),
         );
-      } catch (error) {
-        if (error instanceof RebuildRequired) throw error;
-        // 读取失败保留已提交进度：不推进该文件游标，也不删除其已有记录。
+      } catch {
         skippedFiles += 1;
-        cursors.push(previous);
+      }
+      continue;
+    }
+    if (file.size === previous.fileSize && file.mtimeMs === previous.mtimeMs) {
+      stats.unchangedFiles += 1;
+      continue;
+    }
+
+    let rewrite = file.size <= previous.fileSize || file.size < previous.cursorOffset;
+    if (!rewrite && previous.cursorOffset > 0) {
+      try {
+        const prefix = await readRange(
+          file.filePath,
+          Math.max(0, previous.cursorOffset - 64),
+          previous.cursorOffset,
+        );
+        stats.verificationBytesRead += prefix.length;
+        if (
+          previous.tailFingerprint === null ||
+          fingerprintAt(prefix, prefix.length) !== previous.tailFingerprint
+        ) {
+          rewrite = true;
+        }
+      } catch {
+        // 前缀校验瞬时读失败：保留已提交进度，下一轮重试。
+        skippedFiles += 1;
+        continue;
       }
     }
-  } catch (error) {
-    if (!(error instanceof RebuildRequired)) throw error;
-    return fullImport(config, discovery, stats);
+    if (rewrite && (config.crossFile === true || store.hasNullSourceFile(config.harness))) {
+      return fullImportDelta(config, discovery, stats);
+    }
+
+    try {
+      const buffer = await readRange(file.filePath, 0, file.size);
+      stats.bodyBytesRead += buffer.length;
+      stats.incrementalFilesRead += 1;
+      // 重写文件删除旧记录后以 if_missing 重插，避免覆写归属其他文件的 winner。
+      parseAndCollect(file, buffer, rewrite ? "if_missing" : "always");
+      // 读取与解析成功后才允许删除该文件的旧记录（瞬时失败不能清空历史）。
+      if (rewrite) deleteSourceFiles.add(file.filePath);
+      const cursorOffset = lastCompleteLineEnd(buffer);
+      changedCursors.push(
+        sessionLogState(
+          config.harness,
+          file,
+          cursorOffset,
+          null,
+          fingerprintAt(buffer, cursorOffset),
+        ),
+      );
+    } catch {
+      skippedFiles += 1;
+    }
   }
 
-  for (const aux of discovery.auxiliaries) {
-    if (aux.size === null) continue;
-    cursors.push(auxiliaryCursor(config.harness, aux));
+  // 项目名来自文件外元数据的来源（Antigravity）：未变化文件也可能需要重贴标签。
+  // 本轮已解析（新增/追加/重写）或已删除的文件必须以新解析结果/删除为准，
+  // 不能用提交前的旧 DB 记录覆盖。
+  if (config.sessionProjectOf !== undefined) {
+    const parsedPaths = new Set(changedCursors.map((cursor) => cursor.filePath));
+    const projects = store.readSessionProjects(config.harness);
+    for (const file of discovery.files) {
+      if (
+        parsedPaths.has(file.filePath) ||
+        deleteSourceFiles.has(file.filePath) ||
+        deletedCursorPaths.has(file.filePath)
+      ) {
+        continue;
+      }
+      const info = config.sessionProjectOf(file);
+      if (!info) continue;
+      const existing = projects.get(info.sessionId);
+      if (
+        !existing ||
+        existing.length === 0 ||
+        existing.every((project) => project === info.project)
+      ) {
+        continue;
+      }
+      for (const record of store.readNormalizedRecordsBySession(config.harness, info.sessionId)) {
+        if (record.project === info.project) continue;
+        upserts.push({
+          record: { ...record, project: info.project },
+          sourceFile: file.filePath,
+          overwrite: "always",
+        });
+      }
+    }
   }
 
-  return result(
-    config,
-    discovery,
-    Array.from(recordsById.values()),
-    skippedFiles,
-    cursors,
-    false,
+  if (
+    newFilesRequireRebuild(
+      store,
+      config.harness,
+      previousFileStates.map((state) => state.filePath),
+      newFileIds,
+    )
+  ) {
+    return fullImportDelta(config, discovery, stats);
+  }
+
+  if (upserts.length === 0 && deleteSourceFiles.size === 0 && changedCursors.length === 0) {
+    return {
+      delta: {
+        mode: "unchanged",
+        harness: config.harness,
+        sourceSummary: sourceSummaryOf(discovery, skippedFiles),
+      },
+      stats,
+    };
+  }
+
+  return {
+    delta: {
+      mode: "incremental",
+      harness: config.harness,
+      upserts,
+      deleteSourceFiles: Array.from(deleteSourceFiles),
+      deleteRecordIds: [],
+      sourceSummary: sourceSummaryOf(discovery, skippedFiles),
+      changedCursors,
+      deletedCursorPaths: Array.from(deletedCursorPaths),
+    },
     stats,
-  );
+  };
+}
+
+/** 兼容旧导出：轻量物化为完整记录集 + 等价游标事务。 */
+export async function readWholeFileUsageIncremental<F extends IncrementalFileBase>(
+  store: UsageStore,
+  config: WholeFileHarnessConfig<F>,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(store, await readWholeFileUsageDelta(store, config));
 }
 
 // ---------------------------------------------------------------------------
@@ -400,12 +492,18 @@ async function discoverCodeBuddyFiles(): Promise<WholeFileDiscovery<CodeBuddyFil
   return { source, files, scannedFiles, skippedFiles, auxiliaries: [] };
 }
 
-export function readCodeBuddyUsageIncremental(store: UsageStore): Promise<IncrementalUsageResult> {
-  return readWholeFileUsageIncremental(store, {
+export function readCodeBuddyUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
+  return readWholeFileUsageDelta(store, {
     harness: "codebuddy",
     discover: discoverCodeBuddyFiles,
     parseFile: (file, content) => parseSessionFile(content, file.project, file.name),
   });
+}
+
+export async function readCodeBuddyUsageIncremental(
+  store: UsageStore,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(store, await readCodeBuddyUsageDelta(store));
 }
 
 // ---------------------------------------------------------------------------
@@ -482,12 +580,18 @@ async function discoverWorkBuddyFiles(): Promise<WholeFileDiscovery<WorkBuddyFil
   return { source, files, scannedFiles, skippedFiles, auxiliaries: [] };
 }
 
-export function readWorkBuddyUsageIncremental(store: UsageStore): Promise<IncrementalUsageResult> {
-  return readWholeFileUsageIncremental(store, {
+export function readWorkBuddyUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
+  return readWholeFileUsageDelta(store, {
     harness: "workbuddy",
     discover: discoverWorkBuddyFiles,
     parseFile: (file, content) => parseWorkBuddySession(content, file.name),
   });
+}
+
+export async function readWorkBuddyUsageIncremental(
+  store: UsageStore,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(store, await readWorkBuddyUsageDelta(store));
 }
 
 // ---------------------------------------------------------------------------
@@ -611,12 +715,18 @@ async function discoverKcodeFiles(): Promise<WholeFileDiscovery<KcodeFile>> {
   return { source, files, scannedFiles, skippedFiles, auxiliaries };
 }
 
-export function readKcodeUsageIncremental(store: UsageStore): Promise<IncrementalUsageResult> {
-  return readWholeFileUsageIncremental(store, {
+export function readKcodeUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
+  return readWholeFileUsageDelta(store, {
     harness: "kcode",
     discover: discoverKcodeFiles,
     parseFile: (file, content) => parseKcodeWireFile(content, file.context),
   });
+}
+
+export async function readKcodeUsageIncremental(
+  store: UsageStore,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(store, await readKcodeUsageDelta(store));
 }
 
 // ---------------------------------------------------------------------------
@@ -660,18 +770,74 @@ async function discoverPiDesktopFiles(): Promise<WholeFileDiscovery<PiDesktopFil
   return { source, files, scannedFiles, skippedFiles, auxiliaries: [] };
 }
 
+export async function readPiDesktopUsageDelta(
+  store: UsageStore,
+): Promise<IncrementalDeltaResult> {
+  // 项目名只存于 pi.sqlite：解析时直接应用标签，冷导入与增量新建/追加都不会
+  // 落成“未知项目”；库暂时不可读时 labels 为空，保留原标签。
+  const labels = await readPiDesktopProjectLabels(await resolvePiDesktopDataDir());
+  const result = await readWholeFileUsageDelta(store, {
+    harness: "pidesktop",
+    discover: discoverPiDesktopFiles,
+    parseFile: (file, content) =>
+      applyPiDesktopProjectLabels(parsePiDesktopSession(content, file.name), labels),
+  });
+  if (!result.delta.sourceSummary.sourceAvailable || labels.size === 0) return result;
+  // replace_source 的记录已由 parseFile 应用标签，无需再次重贴。
+  if (result.delta.mode === "replace_source") return result;
+
+  // 仅对“本轮未变化且未删除”的会话比对旧 DB 标签并局部重贴；本轮已解析
+  // 的文件以新解析结果为准，删除的会话绝不能借 relabels 复活。
+  const touchedPaths = new Set<string>();
+  if (result.delta.mode === "incremental") {
+    for (const filePath of result.delta.deleteSourceFiles) touchedPaths.add(filePath);
+    for (const filePath of result.delta.deletedCursorPaths) touchedPaths.add(filePath);
+    for (const cursor of result.delta.changedCursors) touchedPaths.add(cursor.filePath);
+  }
+  const projects = store.readSessionProjects("pidesktop");
+  const cursors = store.getSessionLogStates("pidesktop");
+  const relabels: DeltaRecordEntry[] = [];
+  for (const [sessionId, label] of labels) {
+    const existing = projects.get(sessionId);
+    if (!existing || existing.length === 0 || existing.every((project) => project === label)) {
+      continue;
+    }
+    const cursor = cursors.find((state) =>
+      state.filePath.endsWith(`${sessionId}.jsonl`),
+    );
+    if (cursor === undefined || touchedPaths.has(cursor.filePath)) continue;
+    for (const record of store.readNormalizedRecordsBySession("pidesktop", sessionId)) {
+      if (record.project === label) continue;
+      relabels.push({
+        record: { ...record, project: label },
+        sourceFile: cursor.filePath,
+        overwrite: "always",
+      });
+    }
+  }
+  if (relabels.length === 0) return result;
+
+  if (result.delta.mode === "unchanged") {
+    return {
+      stats: result.stats,
+      delta: {
+        mode: "incremental",
+        harness: "pidesktop",
+        upserts: relabels,
+        deleteSourceFiles: [],
+        deleteRecordIds: [],
+        sourceSummary: result.delta.sourceSummary,
+        changedCursors: [],
+        deletedCursorPaths: [],
+      },
+    };
+  }
+  result.delta.upserts.push(...relabels);
+  return result;
+}
+
 export async function readPiDesktopUsageIncremental(
   store: UsageStore,
 ): Promise<IncrementalUsageResult> {
-  const result = await readWholeFileUsageIncremental(store, {
-    harness: "pidesktop",
-    discover: discoverPiDesktopFiles,
-    parseFile: (file, content) => parsePiDesktopSession(content, file.name),
-  });
-  // 项目名只存于 pi.sqlite；整读引擎每轮返回该来源的全量记录，这里直接重贴
-  // 标签即可——未变化会话文件零重读，改名/库暂时不可读时保留原标签。
-  if (!result.usage.sourceAvailable) return result;
-  const labels = await readPiDesktopProjectLabels(await resolvePiDesktopDataDir());
-  result.usage.records = applyPiDesktopProjectLabels(result.usage.records, labels);
-  return result;
+  return materializeIncrementalResult(store, await readPiDesktopUsageDelta(store));
 }

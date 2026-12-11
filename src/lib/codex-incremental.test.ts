@@ -566,7 +566,8 @@ describe("Codex 依赖缓存增量", () => {
       plainSessionLines(CHILD_ID),
     );
     const grown = await sync();
-    expect(grown.stats.rebuilds).toBe(1);
+    // 新增文件只解析新文件（不再全源重建）。
+    expect(grown.stats.rebuilds).toBe(0);
     await expectConsistentWithFullReader(grown);
 
     await sync();

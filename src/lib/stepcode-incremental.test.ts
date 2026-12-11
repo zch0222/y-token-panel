@@ -153,7 +153,8 @@ describe("StepCode 增量读取", () => {
     );
 
     const rebuilt = await sync();
-    expect(rebuilt.stats.rebuilds).toBe(1);
+    // 新增会话文件只解析新文件（跨文件依赖仅在删改时回退重建）。
+    expect(rebuilt.stats.rebuilds).toBe(0);
     expect(rebuilt.usage.records).toHaveLength(2);
     expect(rebuilt.usage.records).toEqual((await readStepCodeUsage()).records);
   });

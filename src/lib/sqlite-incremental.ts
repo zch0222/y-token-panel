@@ -3,6 +3,9 @@ import { createHash } from "node:crypto";
 import { open, stat } from "node:fs/promises";
 import {
   emptyIncrementalStats,
+  materializeIncrementalResult,
+  unavailableSourceDelta,
+  type IncrementalDeltaResult,
   type IncrementalUsageResult,
 } from "@/lib/incremental-core";
 import type { HarnessId, HarnessUsage } from "@/lib/usage";
@@ -15,8 +18,7 @@ import type { UsageSessionLogState, UsageStore } from "@/lib/usage-store";
  * 成本。仅比对主库 + `-wal` 的 `(size, mtimeMs)` 在 WAL auto-checkpoint 后
  * 原位覆写（尺寸不变 + 同一 mtime tick）时会漏读，因此额外读取固定偏移的
  * 少量头部字节（总计最多 132 字节、耗时 < 0.2ms）：
- * - 主库 `24..28` 的 file change counter：每次 rollback 提交与每次 checkpoint
- *   写回页 1 都会递增；
+ * - 主库 `24..28` 的 file change counter（rollback 模式每次提交递增）；
  * - `-wal` 前 32 字节头（checkpoint seq + salt）；
  * - `-shm` 前 96 字节的两份镜像 `WalIndexHdr`（`iChange`/`mxFrame` 每次 WAL
  *   提交都会推进，无论 `-wal` 是否扩容）。
@@ -171,16 +173,15 @@ function parseStampState(raw: string | null): SqliteStampState | null {
 }
 
 /**
- * 通用 SQLite 来源增量：元数据未变化直接返回已提交记录；否则调用全量
- * reader 并推进单一游标。表结构与查询口径完全由 readFull 决定（ZCode 的
- * 30 天 prune、OpenCode v1/v2 投影语义保持不变）。
+ * SQLite 来源 Delta：元数据未变化直接返回 unchanged（0 打开库、0 读库）；
+ * 有变化或不可用时仅替换该 1 个来源（replace_source），不触碰其他来源。
  */
-export async function readSqliteSourceIncremental(
+export async function readSqliteSourceDelta(
   store: UsageStore,
   harness: HarnessId,
   databasePath: string,
   readFull: () => Promise<HarnessUsage>,
-): Promise<IncrementalUsageResult> {
+): Promise<IncrementalDeltaResult> {
   const stats = emptyIncrementalStats();
   const stamp = await statSqliteFiles(databasePath);
   const existingRow = store.getSourceRows().get(harness);
@@ -207,15 +208,16 @@ export async function readSqliteSourceIncremental(
       if (existingRow?.sourceAvailable === true && existingRow.source === databasePath) {
         stats.unchangedFiles = 1;
         return {
-          usage: {
+          delta: {
+            mode: "unchanged",
             harness,
-            records: store.readNormalizedRecords(harness),
-            scannedFiles: existingRow.scannedFiles,
-            skippedFiles: existingRow.skippedFiles,
-            source: existingRow.source,
-            sourceAvailable: true,
+            sourceSummary: {
+              scannedFiles: existingRow.scannedFiles,
+              skippedFiles: existingRow.skippedFiles,
+              source: existingRow.source,
+              sourceAvailable: true,
+            },
           },
-          transaction: { harness, resetCursors: false, resetDedup: false, cursors: [previous] },
           stats,
         };
       }
@@ -223,13 +225,16 @@ export async function readSqliteSourceIncremental(
   }
 
   const usage = await readFull();
+  const sourceSummary = {
+    scannedFiles: usage.scannedFiles,
+    skippedFiles: usage.skippedFiles,
+    source: usage.source,
+    sourceAvailable: usage.sourceAvailable,
+  };
   if (!usage.sourceAvailable) {
-    // 库暂时不可读：保留上次数据由提交层决定；清掉游标让下一轮全量重试。
-    return {
-      usage,
-      transaction: { harness, resetCursors: true, resetDedup: true, cursors: [] },
-      stats,
-    };
+    // 库暂时不可读：保留上次数据由提交层决定；已不可用空来源返回 unchanged，
+    // 避免每轮重复 replace_source 击穿零变化快速路径。
+    return unavailableSourceDelta(store, harness, usage.source, usage.skippedFiles);
   }
 
   stats.fullFilesRead += 1;
@@ -246,12 +251,30 @@ export async function readSqliteSourceIncremental(
           ),
         ]
       : [];
-  // 真正换库（而非同一路径文件变化）才重置 dedup 账本；否则会触发无谓整表重写。
+  // 真正换库（而非同一路径文件变化）才重置 dedup 账本。
   const sourceSwitched = existingRow !== undefined && existingRow.source !== databasePath;
   return {
-    usage,
-    // resetCursors 彻底清理旧路径残留游标（如 A → B 后切回 A 的过期游标）。
-    transaction: { harness, resetCursors: true, resetDedup: sourceSwitched, cursors },
+    delta: {
+      mode: "replace_source",
+      harness,
+      records: usage.records.map((record) => ({ record, sourceFile: databasePath })),
+      sourceSummary,
+      cursors,
+      resetDedup: sourceSwitched,
+    },
     stats,
   };
+}
+
+/** 兼容旧导出：轻量物化为完整记录集 + 等价游标事务。 */
+export async function readSqliteSourceIncremental(
+  store: UsageStore,
+  harness: HarnessId,
+  databasePath: string,
+  readFull: () => Promise<HarnessUsage>,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(
+    store,
+    await readSqliteSourceDelta(store, harness, databasePath, readFull),
+  );
 }

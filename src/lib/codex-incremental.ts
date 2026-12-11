@@ -7,11 +7,14 @@ import {
   FILE_IO_CONCURRENCY,
   fingerprintAt,
   mapBounded,
+  materializeIncrementalResult,
+  unavailableSourceDelta,
+  newFilesRequireRebuild,
   readRange,
   sessionLogState,
-  sortUsageRecords,
   TAIL_FINGERPRINT_BYTES,
   validCursorShape,
+  type IncrementalDeltaResult,
   type IncrementalStats,
   type IncrementalUsageResult,
 } from "@/lib/incremental-core";
@@ -34,12 +37,8 @@ import {
   type CodexDiscoveredFile,
   type CodexRolloutContent,
 } from "@/lib/codex";
-import type { HarnessUsage, UsageRecord } from "@/lib/usage";
-import type {
-  UsageIncrementalCommit,
-  UsageSessionLogState,
-  UsageStore,
-} from "@/lib/usage-store";
+import type { UsageRecord } from "@/lib/usage";
+import type { UsageSessionLogState, UsageStore } from "@/lib/usage-store";
 
 /**
  * Codex 依赖缓存增量（M5）。变化文件从头解析（不套用普通字节续读——fork
@@ -147,33 +146,19 @@ function timelineToState(timeline: CodexParentTimeline): CodexTimelineState {
   };
 }
 
-function result(
+function summaryOf(
   discovery: { source: string; files: CodexDiscoveredFile[]; skippedFiles: number },
-  records: UsageRecord[],
   skippedFiles: number,
-  cursors: UsageSessionLogState[],
-  reset: boolean,
-  stats: IncrementalStats,
-): IncrementalUsageResult {
-  sortUsageRecords(records);
-  const usage: HarnessUsage = {
-    harness: "codex",
-    records,
+) {
+  return {
     scannedFiles: discovery.files.length + discovery.skippedFiles,
     skippedFiles,
     source: discovery.source,
     sourceAvailable: true,
   };
-  const transaction: UsageIncrementalCommit = {
-    harness: "codex",
-    resetCursors: reset,
-    resetDedup: reset,
-    cursors,
-  };
-  return { usage, transaction, stats };
 }
 
-export async function readCodexUsageIncremental(store: UsageStore): Promise<IncrementalUsageResult> {
+export async function readCodexUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
   const root = codexRoot();
   const stats = emptyIncrementalStats();
 
@@ -181,18 +166,7 @@ export async function readCodexUsageIncremental(store: UsageStore): Promise<Incr
   try {
     await stat(path.join(root, "sessions"));
   } catch {
-    return {
-      usage: {
-        harness: "codex",
-        records: [],
-        scannedFiles: 0,
-        skippedFiles: 0,
-        source: root,
-        sourceAvailable: false,
-      },
-      transaction: { harness: "codex", resetCursors: true, resetDedup: true, cursors: [] },
-      stats,
-    };
+    return unavailableSourceDelta(store, "codex", root);
   }
 
   const discovery = await discoverCodexRolloutFiles();
@@ -245,25 +219,31 @@ export async function readCodexUsageIncremental(store: UsageStore): Promise<Incr
   const previousByPath = new Map(previousStates.map((state) => [state.filePath, state]));
   const currentPaths = new Set(discovery.files.map((file) => file.filePath));
 
-  // ── 增量资格：文件集一致、游标完整、缓存版本可解码 ──────────────────────
+  // ── 增量资格：既有文件仍存在且游标完整；新增文件不再触发全源重建 ────────
   const eligible =
     previousStates.length > 0 &&
-    previousStates.length === discovery.files.length &&
     previousStates.every(
       (state) => currentPaths.has(state.filePath) && validCursorShape(state),
-    ) &&
-    discovery.files.every((file) => previousByPath.has(file.filePath));
+    );
   if (!eligible) return fullRebuild(discovery, entries, stats);
   for (const state of previousStates) {
     const decodedState = decodeCodexFileState(state.parserStateJson);
     if (!decodedState) return fullRebuild(discovery, entries, stats);
     decodedByPath.set(state.filePath, decodedState);
   }
+  // 删除文件：Codex 存在跨文件父子/分段依赖，安全回退单来源重建。
+  if (previousStates.some((state) => !currentPaths.has(state.filePath))) {
+    return fullRebuild(discovery, entries, stats);
+  }
+
+  const newFiles = discovery.files.filter((file) => !previousByPath.has(file.filePath));
+  const newFilePaths = new Set(newFiles.map((file) => file.filePath));
 
   // ── 分类：未变化 / 变化（增长型追加）/ 非法（同尺寸重写或截断 → 重建） ──
   const changedFiles: CodexDiscoveredFile[] = [];
   for (const file of discovery.files) {
-    const previous = previousByPath.get(file.filePath)!;
+    const previous = previousByPath.get(file.filePath);
+    if (previous === undefined) continue;
     if (file.size === previous.fileSize && file.mtimeMs === previous.mtimeMs) continue;
     if (file.size <= previous.fileSize) return fullRebuild(discovery, entries, stats);
     changedFiles.push(file);
@@ -275,6 +255,7 @@ export async function readCodexUsageIncremental(store: UsageStore): Promise<Incr
   const reattemptPaths = new Set<string>();
   for (const file of discovery.files) {
     if (changedPaths.has(file.filePath)) continue;
+    if (!previousByPath.has(file.filePath)) continue;
     const state = decodedByPath.get(file.filePath)!;
     const entry = entryByPath.get(file.filePath)!;
     if (state.outcome === "read-failed") {
@@ -299,17 +280,65 @@ export async function readCodexUsageIncremental(store: UsageStore): Promise<Incr
     }
   }
 
+  // 全部既有文件未变化、无 deferred 重试、无新增文件：0 读库直接 unchanged。
+  if (changedFiles.length === 0 && reattemptPaths.size === 0 && newFiles.length === 0) {
+    stats.unchangedFiles = discovery.files.length;
+    // deferred / untrusted / unparsable 仍按旧 reader 口径计入 skipped。
+    let skippedFiles = discovery.skippedFiles;
+    for (const file of discovery.files) {
+      const state = decodedByPath.get(file.filePath)!;
+      if (state.outcome !== "imported" && state.outcome !== "no-billable") skippedFiles += 1;
+    }
+    return {
+      delta: {
+        mode: "unchanged",
+        harness: "codex",
+        sourceSummary: summaryOf(discovery, skippedFiles),
+      },
+      stats,
+    };
+  }
+
+  // 新增文件恰好是既有已导入子文件的父候选：跨文件依赖无法局部判定，
+  // 安全回退单来源重建。
+  if (newFiles.length > 0) {
+    const newThreadIds = new Set<string>();
+    for (const file of newFiles) {
+      const entry = entryByPath.get(file.filePath)!;
+      if (entry.threadId) newThreadIds.add(entry.threadId);
+      if (entry.leadingThreadId) newThreadIds.add(entry.leadingThreadId);
+    }
+    for (const state of previousStates) {
+      const parent = decodedByPath.get(state.filePath)?.meta?.parentThreadId;
+      if (parent !== undefined && newThreadIds.has(parent)) {
+        return fullRebuild(discovery, entries, stats);
+      }
+    }
+  }
+
   // ── 同一物理 rollout 的副本（同尾部 UUID）一起重解析：归一化记录按
   //    rolloutId 归属，混合新旧副本会产生陈旧记录（无逐副本 provenance）。──
-  const toParse = new Set<string>([...changedPaths, ...reattemptPaths]);
+  const toParse = new Set<string>([
+    ...changedPaths,
+    ...reattemptPaths,
+    ...newFiles.map((file) => file.filePath),
+  ]);
+  for (const file of newFiles) cacheExcluded.add(file.filePath);
   for (let growing = true; growing; ) {
     growing = false;
     for (const file of discovery.files) {
       if (toParse.has(file.filePath)) continue;
       const entry = entryByPath.get(file.filePath)!;
-      if (!entry.threadId) continue;
-      const siblingChanged = (assembly.index.get(entry.threadId) ?? []).some(
-        (candidate) => candidate !== entry && toParse.has(candidate.path),
+      // 主分段追加事件会推进 highWater，续写页通过 leadingThreadId 关联；
+      // 两类线程 ID 都必须扩展兄弟文件，否则续写页残留旧值。
+      const threadIds = [entry.threadId, entry.leadingThreadId].filter(
+        (threadId): threadId is string => threadId !== undefined,
+      );
+      if (threadIds.length === 0) continue;
+      const siblingChanged = threadIds.some((threadId) =>
+        (assembly.index.get(threadId) ?? []).some(
+          (candidate) => candidate !== entry && toParse.has(candidate.path),
+        ),
       );
       if (siblingChanged) {
         toParse.add(file.filePath);
@@ -413,20 +442,8 @@ export async function readCodexUsageIncremental(store: UsageStore): Promise<Incr
     entry.content = loadedFile.content.toString("utf8");
   }
 
-  // ── 阶段 4：按文件序组装。未变化 imported 文件的记录直接来自归一化库；
-  //    同 rolloutId 副本已被并入 toParse，库内记录不会混入旧副本版本。 ────
-  const recordsByRollout = new Map<string, UsageRecord[]>();
-  for (const record of store.readNormalizedRecords("codex")) {
-    if (!record.id.startsWith("codex:")) continue;
-    const rest = record.id.slice("codex:".length);
-    const rolloutId = rest.slice(0, rest.indexOf(":"));
-    if (!rolloutId) continue;
-    const list = recordsByRollout.get(rolloutId) ?? [];
-    list.push(record);
-    recordsByRollout.set(rolloutId, list);
-  }
-
-  const records: UsageRecord[] = [];
+  // ── 阶段 4：只收集本轮解析文件的新记录（unchanged 记录不再回传/重写） ──
+  const freshRecords: Array<{ record: UsageRecord; sourceFile: string | null }> = [];
   const seen = new Set<string>();
   const freshStates = new Map<string, CodexFileState>();
   let skippedFiles = discovery.skippedFiles;
@@ -438,7 +455,9 @@ export async function readCodexUsageIncremental(store: UsageStore): Promise<Incr
       if (assembled.outcome !== "imported" && assembled.outcome !== "no-billable") {
         skippedFiles += 1;
       }
-      for (const record of assembled.records) records.push(canonicalRecord(record));
+      for (const record of assembled.records) {
+        freshRecords.push({ record: canonicalRecord(record), sourceFile: file.filePath });
+      }
       freshStates.set(file.filePath, stateFromAssembly(entry, assembled, stampsOf, siblingStamps));
       continue;
     }
@@ -457,13 +476,7 @@ export async function readCodexUsageIncremental(store: UsageStore): Promise<Incr
       continue;
     }
     stats.unchangedFiles += 1;
-    if (state.outcome === "imported") {
-      for (const record of recordsByRollout.get(entry.threadId ?? "") ?? []) {
-        if (seen.has(record.id)) continue;
-        seen.add(record.id);
-        records.push(record);
-      }
-    } else if (state.outcome !== "no-billable") {
+    if (state.outcome !== "imported" && state.outcome !== "no-billable") {
       // deferred / untrusted / unparsable：与全量 reader 同口径计入 skipped；
       // no-billable 是合法无计费文件，不计。
       skippedFiles += 1;
@@ -480,8 +493,74 @@ export async function readCodexUsageIncremental(store: UsageStore): Promise<Incr
     loaded,
   });
 
-  return result(discovery, records, skippedFiles, cursors, false, stats);
+  // ── Delta：仅受影响的 rollout 替换；旧记录按 rollout 精确删除 ───────────
+  const affectedRollouts = new Set<string>();
+  for (const filePath of toParse) {
+    const entry = entryByPath.get(filePath);
+    if (entry?.threadId) affectedRollouts.add(entry.threadId);
+    if (entry?.leadingThreadId) affectedRollouts.add(entry.leadingThreadId);
+  }
+  const hasExistingAffected = Array.from(toParse).some((filePath) =>
+    previousByPath.has(filePath),
+  );
+  let deleteRecordIds: string[] = [];
+  if (hasExistingAffected && affectedRollouts.size > 0) {
+    const oldIds = new Set<string>();
+    for (const record of store.readNormalizedRecords("codex")) {
+      if (!record.id.startsWith("codex:")) continue;
+      const rest = record.id.slice("codex:".length);
+      const rolloutId = rest.slice(0, rest.indexOf(":"));
+      if (rolloutId && affectedRollouts.has(rolloutId)) oldIds.add(record.id);
+    }
+    const freshIds = new Set(freshRecords.map((entry) => entry.record.id));
+    deleteRecordIds = Array.from(oldIds).filter((id) => !freshIds.has(id));
+  }
+  const changedCursors = cursors.filter((cursor) => {
+    if (toParse.has(cursor.filePath)) return true;
+    const previous = previousByPath.get(cursor.filePath);
+    return previous === undefined || previous.parserStateJson !== cursor.parserStateJson;
+  });
+
+  if (
+    newFilesRequireRebuild(
+      store,
+      "codex",
+      previousStates.map((state) => state.filePath),
+      newFiles.map((file) => ({
+        filePath: file.filePath,
+        recordIds: freshRecords
+          .filter((entry) => entry.sourceFile === file.filePath)
+          .map((entry) => entry.record.id),
+      })),
+    )
+  ) {
+    return fullRebuild(discovery, entries, stats);
+  }
+
+  return {
+    delta: {
+      mode: "incremental",
+      harness: "codex",
+      upserts: freshRecords.map((entry) => ({
+        record: entry.record,
+        sourceFile: entry.sourceFile,
+        // 仅新增文件产生的记录用 if_missing：同 threadId 既有兄弟读失败时
+        // 不能覆写旧 winner；变化文件仍以 always 更新其 rollout。
+        overwrite:
+          entry.sourceFile !== null && newFilePaths.has(entry.sourceFile)
+            ? ("if_missing" as const)
+            : ("always" as const),
+      })),
+      deleteSourceFiles: [],
+      deleteRecordIds,
+      sourceSummary: summaryOf(discovery, skippedFiles),
+      changedCursors,
+      deletedCursorPaths: [],
+    },
+    stats,
+  };
 }
+
 
 function stateFromAssembly(
   entry: CodexRolloutEntry,
@@ -635,7 +714,7 @@ async function fullRebuild(
   discovery: { source: string; files: CodexDiscoveredFile[]; skippedFiles: number },
   entries: CodexRolloutEntry[],
   stats: IncrementalStats,
-): Promise<IncrementalUsageResult> {
+): Promise<IncrementalDeltaResult> {
   const buffers = await mapBounded(
     discovery.files,
     FILE_IO_CONCURRENCY,
@@ -669,7 +748,7 @@ async function fullRebuild(
       ([filePath]) => filePath !== entry.path,
     );
 
-  const records: UsageRecord[] = [];
+  const records: Array<{ record: UsageRecord; sourceFile: string | null }> = [];
   const seen = new Set<string>();
   const freshStates = new Map<string, CodexFileState>();
   for (const file of discovery.files) {
@@ -691,7 +770,9 @@ async function fullRebuild(
     if (assembled.outcome !== "imported" && assembled.outcome !== "no-billable") {
       skippedFiles += 1;
     }
-    for (const record of assembled.records) records.push(canonicalRecord(record));
+    for (const record of assembled.records) {
+      records.push({ record: canonicalRecord(record), sourceFile: file.filePath });
+    }
     freshStates.set(file.filePath, stateFromAssembly(entry, assembled, stampsOf, siblingStamps));
   }
 
@@ -705,5 +786,22 @@ async function fullRebuild(
   });
 
   stats.rebuilds += 1;
-  return result(discovery, records, skippedFiles, cursors, true, stats);
+  return {
+    delta: {
+      mode: "replace_source",
+      harness: "codex",
+      records,
+      sourceSummary: summaryOf(discovery, skippedFiles),
+      cursors,
+      resetDedup: true,
+    },
+    stats,
+  };
+}
+
+/** 兼容旧导出：轻量物化为完整记录集 + 等价游标事务。 */
+export async function readCodexUsageIncremental(
+  store: UsageStore,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(store, await readCodexUsageDelta(store));
 }

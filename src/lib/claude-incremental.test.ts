@@ -491,6 +491,8 @@ describe("Claude 持久化字节游标增量导入", () => {
 
     await writeFile(filePath, "");
     const truncated = await sync();
+    // 旧 commitSnapshot 兼容路径不写 source_file（NULL），首次删改安全回退
+    // 单来源重建；Delta + commitDeltas 路径的局部删改见 Phase 2 专项测试。
     expect(truncated.stats.rebuilds).toBe(1);
     expect(truncated.usage.records).toHaveLength(0);
     expect(store.getDedupKeys("claude")).toHaveLength(0);
@@ -515,7 +517,8 @@ describe("Claude 持久化字节游标增量导入", () => {
       stopReason: "end_turn",
     })));
     const withNew = await sync();
-    expect(withNew.stats.rebuilds).toBe(1);
+    // 新增文件只解析新文件（不再全源重建）。
+    expect(withNew.stats.rebuilds).toBe(0);
     const baseline = await readClaudeUsage();
     expect(withNew.usage).toEqual(baseline);
   });

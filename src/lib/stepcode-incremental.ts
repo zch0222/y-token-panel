@@ -2,26 +2,28 @@ import "server-only";
 import { discoverStepCodeFiles } from "@/lib/stepcode";
 import { parseStepCodeSession } from "@/lib/stepcode-session";
 import {
-  readWholeFileUsageIncremental,
+  materializeIncrementalResult,
+  type IncrementalDeltaResult,
+  type IncrementalUsageResult,
+} from "@/lib/incremental-core";
+import type { UsageStore } from "@/lib/usage-store";
+import {
+  readWholeFileUsageDelta,
   type WholeFileDiscovery,
 } from "@/lib/wholefile-incremental";
-import type { IncrementalUsageResult } from "@/lib/incremental-core";
-import type { UsageStore } from "@/lib/usage-store";
 
 export const STEPCODE_PARSER_MARKER = "stepcode:parser-version";
 export const STEPCODE_PARSER_VERSION = 1;
 
 /**
  * StepCode 会话是 append-only JSONL，但解析需要同文件前的 provenance/lineage，
- * 因此复用整读型增量引擎：未变化文件零读取，变化文件整文件重读；文件集变化
- * 或截断/重写时来源级重建。记录 ID 已包含 originSessionId，fork 复制条目
- * 在跨文件 first-wins 中去重。
+ * 且存在跨文件 originSessionId fork 副本：新增文件增量解析，单文件删除/截断
+ * 安全回退单来源 replace_source（不误删跨文件副本）。
  */
-export function readStepCodeUsageIncremental(
-  store: UsageStore,
-): Promise<IncrementalUsageResult> {
-  return readWholeFileUsageIncremental(store, {
+export function readStepCodeUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
+  return readWholeFileUsageDelta(store, {
     harness: "stepcode",
+    crossFile: true,
     discover: async (): Promise<WholeFileDiscovery<{
       filePath: string;
       size: number;
@@ -42,4 +44,10 @@ export function readStepCodeUsageIncremental(
     },
     parseFile: (_file, content) => parseStepCodeSession(content),
   });
+}
+
+export async function readStepCodeUsageIncremental(
+  store: UsageStore,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(store, await readStepCodeUsageDelta(store));
 }

@@ -104,6 +104,8 @@ export interface RecordRow {
   cache_read_cost_usd: number | null;
   cache_creation_cost_usd: number | null;
   total_cost_usd: number | null;
+  /** v7 记录级溯源列；不暴露到 UsageRecord（GET /api/usage 字段不变）。 */
+  source_file: string | null;
   status: "success" | "error";
 }
 

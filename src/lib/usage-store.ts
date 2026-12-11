@@ -10,6 +10,7 @@ import {
   validatePricingEntry,
   normalizePricingEntry,
   type ModelPricingInfo,
+  type ModelPricingResolver,
 } from "@/lib/model-pricing";
 import {
   deleteModelPricingInFile,
@@ -39,14 +40,26 @@ import {
   type UsageSyncStatus,
   type UsageView,
 } from "@/lib/usage";
-import { computeCloudDiff } from "@/lib/cloud/dto";
+import {
+  computeCloudDelta,
+  computeCloudDiff,
+  type CloudDeltaInput,
+} from "@/lib/cloud/dto";
 import { getCloudDeviceSecret } from "@/lib/cloud/identity";
 import { CLOUD_TABLES_SQL, CloudSyncRepository } from "@/lib/cloud/store";
+import {
+  canonicalRecord,
+  sameUsageRecord,
+  type DeltaRecordEntry,
+  type HarnessSyncDelta,
+} from "@/lib/incremental-core";
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 const APPLICATION_ID = 0x59545031; // "YTP1"，防止误打开其他应用的 SQLite 文件。
 const DEFAULT_DATABASE_PATH = path.join(".data", "usage.sqlite");
 const BUSY_TIMEOUT_MS = 5000;
+/** IN (...) 批大小：远低于 SQLite 绑定参数上限。 */
+const IN_BATCH_SIZE = 500;
 const INTERRUPTED_SYNC_ERROR = "上次同步在服务重启时中断；已保留最后成功快照。";
 
 interface UsageStoreOptions {
@@ -168,41 +181,89 @@ function assertSafeInteger(value: number, field: string): void {
   if (!Number.isSafeInteger(value)) throw new Error(`用量记录包含非安全整数 ${field}: ${value}`);
 }
 
+/** 单记录校验：直接逐字段检查，不为每条记录构造临时对象（commitDeltas 热路径）。 */
+function validateRecordForStorage(record: UsageRecord): void {
+  assertSafeInteger(record.timestamp, `${record.id}.timestamp`);
+  assertSafeInteger(record.inputTokens, `${record.id}.inputTokens`);
+  assertSafeInteger(record.outputTokens, `${record.id}.outputTokens`);
+  assertSafeInteger(record.cacheReadTokens, `${record.id}.cacheReadTokens`);
+  assertSafeInteger(record.cacheCreationTokens, `${record.id}.cacheCreationTokens`);
+  assertSafeInteger(record.cacheCreation1hTokens ?? 0, `${record.id}.cacheCreation1hTokens`);
+  assertSafeInteger(record.totalTokens, `${record.id}.totalTokens`);
+  assertFinite(record.credits, `${record.id}.credits`);
+  for (const value of [
+    record.reportedCredits,
+    record.contextUsageRatio,
+    record.estimatedDurationMs,
+    record.firstTokenMs,
+    record.inputCostUsd,
+    record.outputCostUsd,
+    record.cacheReadCostUsd,
+    record.cacheCreationCostUsd,
+    record.totalCostUsd,
+  ]) {
+    if (value !== undefined) assertFinite(value, record.id);
+  }
+}
+
+function validateSourceSummaryForStorage(summary: {
+  harness: HarnessId;
+  scannedFiles: number;
+  skippedFiles: number;
+}): void {
+  assertSafeInteger(summary.scannedFiles, `${summary.harness}.scannedFiles`);
+  assertSafeInteger(summary.skippedFiles, `${summary.harness}.skippedFiles`);
+}
+
+/** 成本输入是否与已落库记录一致（model + token 列 + 输入语义）。 */
+function sameCostInputs(previous: PricedRecordCostRow, record: UsageRecord): boolean {
+  return (
+    previous.model === record.model &&
+    previous.input_tokens === record.inputTokens &&
+    previous.output_tokens === record.outputTokens &&
+    previous.cache_read_tokens === record.cacheReadTokens &&
+    previous.cache_creation_tokens === record.cacheCreationTokens &&
+    previous.cache_creation_1h_tokens === (record.cacheCreation1hTokens ?? 0) &&
+    previous.input_token_semantics === record.inputTokenSemantics
+  );
+}
+
+function costRowOf(row: RecordRow): PricedRecordCostRow {
+  return {
+    harness: row.harness,
+    record_id: row.record_id,
+    model: row.model,
+    input_tokens: row.input_tokens,
+    output_tokens: row.output_tokens,
+    cache_read_tokens: row.cache_read_tokens,
+    cache_creation_tokens: row.cache_creation_tokens,
+    cache_creation_1h_tokens: row.cache_creation_1h_tokens,
+    input_token_semantics: row.input_token_semantics,
+    pricing_model: row.pricing_model,
+    input_cost_usd: row.input_cost_usd,
+    output_cost_usd: row.output_cost_usd,
+    cache_read_cost_usd: row.cache_read_cost_usd,
+    cache_creation_cost_usd: row.cache_creation_cost_usd,
+    total_cost_usd: row.total_cost_usd,
+  };
+}
+
 function validateUsageForStorage(usage: UsageResponse): void {
   assertSafeInteger(usage.syncedAt, "syncedAt");
   assertSafeInteger(usage.scannedFiles, "scannedFiles");
   assertSafeInteger(usage.skippedFiles, "skippedFiles");
-  for (const record of usage.records) {
-    for (const [field, value] of Object.entries({
-      timestamp: record.timestamp,
-      inputTokens: record.inputTokens,
-      outputTokens: record.outputTokens,
-      cacheReadTokens: record.cacheReadTokens,
-      cacheCreationTokens: record.cacheCreationTokens,
-      cacheCreation1hTokens: record.cacheCreation1hTokens ?? 0,
-      totalTokens: record.totalTokens,
-    })) {
-      assertSafeInteger(value, `${record.id}.${field}`);
-    }
-    assertFinite(record.credits, `${record.id}.credits`);
-    for (const value of [
-      record.reportedCredits,
-      record.contextUsageRatio,
-      record.estimatedDurationMs,
-      record.firstTokenMs,
-      record.inputCostUsd,
-      record.outputCostUsd,
-      record.cacheReadCostUsd,
-      record.cacheCreationCostUsd,
-      record.totalCostUsd,
-    ]) {
-      if (value !== undefined) assertFinite(value, record.id);
-    }
-  }
+  for (const record of usage.records) validateRecordForStorage(record);
   for (const source of usage.sources) {
     assertSafeInteger(source.recordCount, `${source.harness}.recordCount`);
-    assertSafeInteger(source.scannedFiles, `${source.harness}.scannedFiles`);
-    assertSafeInteger(source.skippedFiles, `${source.harness}.skippedFiles`);
+    validateSourceSummaryForStorage(source);
+  }
+}
+
+function validateCursorForStorage(cursor: UsageSessionLogState): void {
+  assertSafeInteger(cursor.fileSize, `${cursor.filePath}.fileSize`);
+  assertSafeInteger(cursor.cursorOffset, `${cursor.filePath}.cursorOffset`);
+  if (cursor.fileSize < 0 || cursor.cursorOffset < 0 || cursor.cursorOffset > cursor.fileSize) {
+    throw new Error(`增量游标范围非法: ${cursor.filePath}`);
   }
 }
 
@@ -410,6 +471,35 @@ export class UsageStore {
           cause: error,
         });
       }
+    }
+
+    // v6 → v7：新增记录级溯源列 source_file（可空，历史行保持 NULL），纯
+    // additive 迁移；不清空 session_log_sync，升级不触发全量重建。
+    if (version === 6) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        this.addColumnIfMissing("usage_records", "source_file", "TEXT");
+        this.db.exec(
+          `CREATE INDEX IF NOT EXISTS idx_usage_records_harness_source_file
+            ON usage_records(harness, source_file)`,
+        );
+        this.db.exec(
+          `INSERT INTO usage_schema_migrations (version, applied_at)
+           VALUES (7, ${Date.now()})
+           ON CONFLICT(version) DO NOTHING`,
+        );
+        this.db.exec("PRAGMA user_version = 7");
+        this.db.exec("COMMIT");
+        version = 7;
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw new Error(`用量数据库迁移到 v7 失败，已回滚: ${errorMessage(error)}`, {
+          cause: error,
+        });
+      }
+    }
+
+    if (version === SCHEMA_VERSION) {
       this.validateSchema();
       return;
     }
@@ -454,6 +544,7 @@ export class UsageStore {
           cache_read_cost_usd REAL,
           cache_creation_cost_usd REAL,
           total_cost_usd REAL,
+          source_file TEXT,
           status TEXT NOT NULL CHECK (status IN ('success', 'error')),
           UNIQUE (harness, record_id)
         );
@@ -468,6 +559,8 @@ export class UsageStore {
           ON usage_records(provider, model);
         CREATE INDEX IF NOT EXISTS idx_usage_records_record_id
           ON usage_records(harness, record_id);
+        CREATE INDEX IF NOT EXISTS idx_usage_records_harness_source_file
+          ON usage_records(harness, source_file);
 
         CREATE TABLE IF NOT EXISTS model_pricing (
           model_id TEXT PRIMARY KEY,
@@ -564,7 +657,8 @@ export class UsageStore {
         "input_token_semantics", "has_token_usage", "credits", "has_credit",
         "reported_credits", "billable", "context_usage_ratio", "estimated_duration_ms",
         "first_token_ms", "pricing_model", "input_cost_usd", "output_cost_usd",
-        "cache_read_cost_usd", "cache_creation_cost_usd", "total_cost_usd", "status",
+        "cache_read_cost_usd", "cache_creation_cost_usd", "total_cost_usd",
+        "source_file", "status",
       ],
       model_pricing: [
         "model_id", "display_name", "input_cost_per_million", "output_cost_per_million",
@@ -616,6 +710,15 @@ export class UsageStore {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_dedup_record_row_id'")
       .get();
     if (!dedupIndex) throw new Error("用量数据库缺少 dedup 外键索引（schema v2）");
+
+    const sourceFileIndex = this.db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_records_harness_source_file'",
+      )
+      .get();
+    if (!sourceFileIndex) {
+      throw new Error("用量数据库缺少 source_file 溯源索引（schema v7）");
+    }
 
     const state = this.db
       .prepare("SELECT revision, has_snapshot FROM usage_sync_state WHERE id = 1")
@@ -1219,17 +1322,7 @@ export class UsageStore {
     previous: PricedRecordCostRow | undefined,
   ): UsageRecord {
     if (previous === undefined || previous.total_cost_usd === null) return record;
-    if (
-      previous.model !== record.model ||
-      previous.input_tokens !== record.inputTokens ||
-      previous.output_tokens !== record.outputTokens ||
-      previous.cache_read_tokens !== record.cacheReadTokens ||
-      previous.cache_creation_tokens !== record.cacheCreationTokens ||
-      previous.cache_creation_1h_tokens !== (record.cacheCreation1hTokens ?? 0) ||
-      previous.input_token_semantics !== record.inputTokenSemantics
-    ) {
-      return record;
-    }
+    if (!sameCostInputs(previous, record)) return record;
     return {
       ...record,
       pricingModel: previous.pricing_model ?? undefined,
@@ -1240,6 +1333,761 @@ export class UsageStore {
       totalCostUsd: previous.total_cost_usd,
       hasCost: true,
     };
+  }
+
+  /**
+   * 按来源增量提交（Phase 2 P1）。只触碰本轮传入的 harness：不再全量读库、
+   * 全量 Hash 或整表 DELETE + INSERT；记录变更、去重账本、游标、来源摘要、
+   * 快照与云同步 Outbox 仍在同一 BEGIN IMMEDIATE 事务内原子提交。
+   */
+  commitDeltas(
+    deltas: HarnessSyncDelta[],
+    now = Date.now(),
+    syncedAt = now,
+  ): UsageCommitResult {
+    if (new Set(deltas.map((delta) => delta.harness)).size !== deltas.length) {
+      throw new Error("同一来源出现多个增量事务批次");
+    }
+    for (const delta of deltas) {
+      validateSourceSummaryForStorage({ harness: delta.harness, ...delta.sourceSummary });
+      if (delta.mode === "incremental") {
+        for (const entry of delta.upserts) validateRecordForStorage(entry.record);
+        for (const cursor of delta.changedCursors) validateCursorForStorage(cursor);
+      } else if (delta.mode === "replace_source") {
+        for (const entry of delta.records) validateRecordForStorage(entry.record);
+        for (const cursor of delta.cursors) validateCursorForStorage(cursor);
+      } else {
+        for (const cursor of delta.changedCursors ?? []) validateCursorForStorage(cursor);
+      }
+    }
+
+    let resolver: ModelPricingResolver<ModelPricingInfo> | undefined;
+    const getResolver = () => {
+      resolver ??= createModelPricingResolver(this.pricingRows());
+      return resolver;
+    };
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const previous = this.db
+        .prepare("SELECT revision, content_hash FROM usage_snapshots WHERE id = 1")
+        .get() as unknown as { revision: number; content_hash: string } | undefined;
+      const current = this.statusRow();
+      const existingSources = this.getSourceRows();
+      const allUnchanged =
+        deltas.length > 0 && deltas.every((delta) => delta.mode === "unchanged");
+      const summariesMatch = deltas.every((delta) => {
+        const existing = existingSources.get(delta.harness);
+        return existing !== undefined && !this.sourceSummaryDiffers(existing, delta.sourceSummary);
+      });
+
+      // 零变化快速路径：0 读库（除来源摘要/游标差量）、0 定价、0 Hash、同 revision。
+      if (allUnchanged && previous !== undefined && summariesMatch) {
+        for (const delta of deltas) {
+          if (delta.mode === "unchanged" && (delta.changedCursors?.length ?? 0) > 0) {
+            this.writeChangedCursors(delta.changedCursors!, now);
+          }
+        }
+        const totalRecordCount = this.totalRecordCount();
+        const durationMs =
+          current.started_at === null ? null : Math.max(0, now - current.started_at);
+        const sync: UsageSyncStatus = {
+          phase: "ready",
+          revision: previous.revision,
+          hasSnapshot: true,
+          startedAt: current.started_at,
+          syncedAt,
+          durationMs,
+          error: null,
+          recordCount: totalRecordCount,
+        };
+        this.writeSnapshotAndStatus(
+          previous.revision,
+          previous.content_hash,
+          JSON.stringify({ v: 1, sync }),
+          sync,
+          totalRecordCount,
+          now,
+        );
+        this.db.exec("COMMIT");
+        return {
+          revision: previous.revision,
+          changed: false,
+          recordCount: totalRecordCount,
+          syncedAt,
+        };
+      }
+
+      let dataChanged = previous === undefined;
+      const cloudUpserts = new Map<string, UsageRecord>();
+      const cloudDeletes = new Map<string, { harness: HarnessId; id: string; timestamp: number }>();
+      const cloudReplaced: Array<{ harness: HarnessId; records: UsageRecord[] }> = [];
+      const cloudKey = (harness: HarnessId, id: string) => `${harness}\u0000${id}`;
+
+      for (const delta of deltas) {
+        if (delta.mode === "unchanged") {
+          if ((delta.changedCursors?.length ?? 0) > 0) {
+            this.writeChangedCursors(delta.changedCursors!, now);
+          }
+        } else if (delta.mode === "incremental") {
+          if (
+            this.applyIncrementalDelta(
+              delta,
+              now,
+              cloudUpserts,
+              cloudDeletes,
+              cloudKey,
+              getResolver,
+            )
+          ) {
+            dataChanged = true;
+          }
+        } else if (this.applyReplaceSourceDelta(delta, now, cloudReplaced, getResolver)) {
+          dataChanged = true;
+        }
+
+        const recordCount = this.countHarnessRecords(delta.harness);
+        if (this.syncSourceRow(delta.harness, delta.sourceSummary, recordCount, existingSources)) {
+          dataChanged = true;
+        }
+      }
+
+      if (cloudUpserts.size > 0 || cloudDeletes.size > 0 || cloudReplaced.length > 0) {
+        const cloudDelta: CloudDeltaInput = {
+          upserts: Array.from(cloudUpserts.values()),
+          deletes: Array.from(cloudDeletes.values()),
+          replacedHarnesses: cloudReplaced,
+        };
+        this.enqueueCloudDelta(cloudDelta, now);
+      }
+
+      const revision = dataChanged ? (previous?.revision ?? 0) + 1 : (previous?.revision ?? 0);
+      const totalRecordCount = this.totalRecordCount();
+      const contentHash = dataChanged
+        ? `delta-v7:${revision}`
+        : (previous?.content_hash ?? `delta-v7:${revision}`);
+      const durationMs = current.started_at === null ? null : Math.max(0, now - current.started_at);
+      const sync: UsageSyncStatus = {
+        phase: "ready",
+        revision,
+        hasSnapshot: true,
+        startedAt: current.started_at,
+        syncedAt,
+        durationMs,
+        error: null,
+        recordCount: totalRecordCount,
+      };
+      this.writeSnapshotAndStatus(
+        revision,
+        contentHash,
+        JSON.stringify({ v: 1, sync }),
+        sync,
+        totalRecordCount,
+        now,
+      );
+      this.db.exec("COMMIT");
+      return { revision, changed: dataChanged, recordCount: totalRecordCount, syncedAt };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private sourceSummaryDiffers(
+    existing: { scannedFiles: number; skippedFiles: number; source: string; sourceAvailable: boolean },
+    summary: { scannedFiles: number; skippedFiles: number; source: string; sourceAvailable: boolean },
+  ): boolean {
+    return (
+      existing.scannedFiles !== summary.scannedFiles ||
+      existing.skippedFiles !== summary.skippedFiles ||
+      existing.source !== summary.source ||
+      existing.sourceAvailable !== summary.sourceAvailable
+    );
+  }
+
+  private syncSourceRow(
+    harness: HarnessId,
+    summary: { scannedFiles: number; skippedFiles: number; source: string; sourceAvailable: boolean },
+    recordCount: number,
+    existingSources: Map<HarnessId, {
+      recordCount: number;
+      scannedFiles: number;
+      skippedFiles: number;
+      source: string;
+      sourceAvailable: boolean;
+    }>,
+  ): boolean {
+    const existing = existingSources.get(harness);
+    const differs =
+      existing === undefined ||
+      this.sourceSummaryDiffers(existing, summary) ||
+      existing.recordCount !== recordCount;
+    if (!differs) return false;
+    this.db
+      .prepare(
+        `INSERT INTO usage_sources (
+          harness, record_count, scanned_files, skipped_files, source, source_available
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(harness) DO UPDATE SET
+          record_count = excluded.record_count,
+          scanned_files = excluded.scanned_files,
+          skipped_files = excluded.skipped_files,
+          source = excluded.source,
+          source_available = excluded.source_available`,
+      )
+      .run(
+        harness,
+        recordCount,
+        summary.scannedFiles,
+        summary.skippedFiles,
+        summary.source,
+        summary.sourceAvailable ? 1 : 0,
+      );
+    existingSources.set(harness, { ...summary, recordCount });
+    return true;
+  }
+
+  private countHarnessRecords(harness: HarnessId): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS count FROM usage_records WHERE harness = ?")
+      .get(harness) as { count: number };
+    return Number(row.count) || 0;
+  }
+
+  private totalRecordCount(): number {
+    const row = this.db
+      .prepare("SELECT COALESCE(SUM(record_count), 0) AS total FROM usage_sources")
+      .get() as { total: number };
+    return Number(row.total) || 0;
+  }
+
+  private writeSnapshotAndStatus(
+    revision: number,
+    contentHash: string,
+    snapshotMetaJson: string,
+    sync: UsageSyncStatus,
+    recordCount: number,
+    now: number,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO usage_snapshots (id, revision, content_hash, response_json, updated_at)
+         VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           revision = excluded.revision,
+           content_hash = excluded.content_hash,
+           response_json = excluded.response_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(revision, contentHash, snapshotMetaJson, now);
+    this.db
+      .prepare(
+        `UPDATE usage_sync_state
+         SET phase = 'ready', revision = ?, has_snapshot = 1, synced_at = ?,
+             duration_ms = ?, error = NULL, record_count = ?
+         WHERE id = 1`,
+      )
+      .run(revision, sync.syncedAt, sync.durationMs, recordCount);
+  }
+
+  private writeChangedCursors(cursors: UsageSessionLogState[], now: number): void {
+    if (cursors.length === 0) return;
+    const byHarness = new Map<HarnessId, UsageSessionLogState[]>();
+    for (const cursor of cursors) {
+      const list = byHarness.get(cursor.harness) ?? [];
+      list.push(cursor);
+      byHarness.set(cursor.harness, list);
+    }
+    const upsert = this.db.prepare(`
+      INSERT INTO session_log_sync (
+        harness, file_path, file_size, mtime_ms, cursor_offset,
+        parser_state_json, tail_fingerprint, last_error, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(harness, file_path) DO UPDATE SET
+        file_size = excluded.file_size,
+        mtime_ms = excluded.mtime_ms,
+        cursor_offset = excluded.cursor_offset,
+        parser_state_json = excluded.parser_state_json,
+        tail_fingerprint = excluded.tail_fingerprint,
+        last_error = excluded.last_error,
+        updated_at = excluded.updated_at
+    `);
+    for (const [harness, list] of byHarness) {
+      const existingRows = this.db
+        .prepare(
+          `SELECT file_path, file_size, mtime_ms, cursor_offset,
+                  parser_state_json, tail_fingerprint, last_error
+           FROM session_log_sync WHERE harness = ?`,
+        )
+        .all(harness) as unknown as Array<{
+        file_path: string;
+        file_size: number | null;
+        mtime_ms: number | null;
+        cursor_offset: number | null;
+        parser_state_json: string | null;
+        tail_fingerprint: string | null;
+        last_error: string | null;
+      }>;
+      const existing = new Map(existingRows.map((row) => [row.file_path, row]));
+      for (const cursor of list) {
+        const previous = existing.get(cursor.filePath);
+        if (
+          previous !== undefined &&
+          previous.file_size === cursor.fileSize &&
+          previous.mtime_ms === cursor.mtimeMs &&
+          previous.cursor_offset === cursor.cursorOffset &&
+          previous.parser_state_json === cursor.parserStateJson &&
+          previous.tail_fingerprint === cursor.tailFingerprint &&
+          previous.last_error === cursor.lastError
+        ) {
+          continue;
+        }
+        upsert.run(
+          cursor.harness,
+          cursor.filePath,
+          cursor.fileSize,
+          cursor.mtimeMs,
+          cursor.cursorOffset,
+          cursor.parserStateJson,
+          cursor.tailFingerprint,
+          cursor.lastError,
+          now,
+        );
+        existing.set(cursor.filePath, {
+          file_path: cursor.filePath,
+          file_size: cursor.fileSize,
+          mtime_ms: cursor.mtimeMs,
+          cursor_offset: cursor.cursorOffset,
+          parser_state_json: cursor.parserStateJson,
+          tail_fingerprint: cursor.tailFingerprint,
+          last_error: cursor.lastError,
+        });
+      }
+    }
+  }
+
+  private deleteCursorPaths(harness: HarnessId, filePaths: readonly string[]): void {
+    for (let start = 0; start < filePaths.length; start += IN_BATCH_SIZE) {
+      const batch = filePaths.slice(start, start + IN_BATCH_SIZE);
+      if (batch.length === 0) continue;
+      this.db
+        .prepare(
+          `DELETE FROM session_log_sync
+           WHERE harness = ? AND file_path IN (${batch.map(() => "?").join(",")})`,
+        )
+        .run(harness, ...batch);
+    }
+  }
+
+  private costFieldsFor(
+    record: UsageRecord,
+    resolver: ModelPricingResolver<ModelPricingInfo>,
+  ): Partial<UsageRecord> {
+    const resolved = resolver.resolve(record.model);
+    if (!resolved?.parsed) return {};
+    const cost = calculateUsageCost(record, resolved.parsed);
+    return {
+      pricingModel: resolved.matchedModelId,
+      inputCostUsd: cost.inputCostUsd,
+      outputCostUsd: cost.outputCostUsd,
+      cacheReadCostUsd: cost.cacheReadCostUsd,
+      cacheCreationCostUsd: cost.cacheCreationCostUsd,
+      totalCostUsd: cost.totalCostUsd,
+      hasCost: true,
+    };
+  }
+
+  private recordWithCost(
+    record: UsageRecord,
+    previousCost: PricedRecordCostRow | undefined,
+    getResolver: () => ModelPricingResolver<ModelPricingInfo>,
+  ): UsageRecord {
+    if (
+      previousCost !== undefined &&
+      previousCost.total_cost_usd !== null &&
+      sameCostInputs(previousCost, record)
+    ) {
+      return this.withHistoricalCost(record, previousCost);
+    }
+    if (record.hasCost === true) return record;
+    return { ...record, ...this.costFieldsFor(record, getResolver()) };
+  }
+
+  private insertRecordRow(record: UsageRecord, sourceFile: string | null): number {
+    const result = this.db
+      .prepare(
+        `INSERT INTO usage_records (
+          record_id, request_id, session_id, harness, project, model, provider,
+          timestamp_ms, input_tokens, output_tokens, cache_read_tokens,
+          cache_creation_tokens, cache_creation_1h_tokens, total_tokens, input_token_semantics,
+          has_token_usage, credits, has_credit, reported_credits, billable,
+          context_usage_ratio, estimated_duration_ms, first_token_ms,
+          pricing_model, input_cost_usd, output_cost_usd, cache_read_cost_usd,
+          cache_creation_cost_usd, total_cost_usd, source_file, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.id,
+        record.requestId,
+        record.sessionId,
+        record.harness,
+        record.project,
+        record.model,
+        record.provider,
+        record.timestamp,
+        record.inputTokens,
+        record.outputTokens,
+        record.cacheReadTokens,
+        record.cacheCreationTokens,
+        record.cacheCreation1hTokens ?? 0,
+        record.totalTokens,
+        record.inputTokenSemantics,
+        record.hasTokenUsage ? 1 : 0,
+        record.credits,
+        record.hasCredit ? 1 : 0,
+        nullableNumber(record.reportedCredits),
+        record.billable === undefined ? null : record.billable ? 1 : 0,
+        nullableNumber(record.contextUsageRatio),
+        nullableNumber(record.estimatedDurationMs),
+        nullableNumber(record.firstTokenMs),
+        record.hasCost === true ? record.pricingModel ?? null : null,
+        nullableNumber(record.inputCostUsd),
+        nullableNumber(record.outputCostUsd),
+        nullableNumber(record.cacheReadCostUsd),
+        nullableNumber(record.cacheCreationCostUsd),
+        nullableNumber(record.totalCostUsd),
+        sourceFile,
+        record.status,
+      );
+    return Number(result.lastInsertRowid);
+  }
+
+  private updateRecordRow(rowId: number, record: UsageRecord, sourceFile: string | null): void {
+    this.db
+      .prepare(
+        `UPDATE usage_records SET
+          request_id = ?, session_id = ?, harness = ?, project = ?, model = ?, provider = ?,
+          timestamp_ms = ?, input_tokens = ?, output_tokens = ?, cache_read_tokens = ?,
+          cache_creation_tokens = ?, cache_creation_1h_tokens = ?, total_tokens = ?,
+          input_token_semantics = ?, has_token_usage = ?, credits = ?, has_credit = ?,
+          reported_credits = ?, billable = ?, context_usage_ratio = ?, estimated_duration_ms = ?,
+          first_token_ms = ?, pricing_model = ?, input_cost_usd = ?, output_cost_usd = ?,
+          cache_read_cost_usd = ?, cache_creation_cost_usd = ?, total_cost_usd = ?,
+          source_file = ?, status = ?
+         WHERE id = ?`,
+      )
+      .run(
+        record.requestId,
+        record.sessionId,
+        record.harness,
+        record.project,
+        record.model,
+        record.provider,
+        record.timestamp,
+        record.inputTokens,
+        record.outputTokens,
+        record.cacheReadTokens,
+        record.cacheCreationTokens,
+        record.cacheCreation1hTokens ?? 0,
+        record.totalTokens,
+        record.inputTokenSemantics,
+        record.hasTokenUsage ? 1 : 0,
+        record.credits,
+        record.hasCredit ? 1 : 0,
+        nullableNumber(record.reportedCredits),
+        record.billable === undefined ? null : record.billable ? 1 : 0,
+        nullableNumber(record.contextUsageRatio),
+        nullableNumber(record.estimatedDurationMs),
+        nullableNumber(record.firstTokenMs),
+        record.hasCost === true ? record.pricingModel ?? null : null,
+        nullableNumber(record.inputCostUsd),
+        nullableNumber(record.outputCostUsd),
+        nullableNumber(record.cacheReadCostUsd),
+        nullableNumber(record.cacheCreationCostUsd),
+        nullableNumber(record.totalCostUsd),
+        sourceFile,
+        record.status,
+        rowId,
+      );
+  }
+
+  private upsertDedupRow(
+    harness: HarnessId,
+    dedupKey: string,
+    rowId: number,
+    now: number,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO usage_dedup (harness, dedup_key, record_row_id, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(harness, dedup_key) DO UPDATE SET
+           record_row_id = excluded.record_row_id`,
+      )
+      .run(harness, dedupKey, rowId, now);
+  }
+
+  private applyIncrementalDelta(
+    delta: Extract<HarnessSyncDelta, { mode: "incremental" }>,
+    now: number,
+    cloudUpserts: Map<string, UsageRecord>,
+    cloudDeletes: Map<string, { harness: HarnessId; id: string; timestamp: number }>,
+    cloudKey: (harness: HarnessId, id: string) => string,
+    getResolver: () => ModelPricingResolver<ModelPricingInfo>,
+  ): boolean {
+    let dataChanged = false;
+
+    // Step 2a：先读待删行（保留历史成本 + 净变更判定），再先删 dedup 后删记录，
+    // 防止文件重写时旧 dedup_key 阻塞同 ID 重插。
+    const deletedById = new Map<string, RecordRow>();
+    if (delta.deleteSourceFiles.length > 0) {
+      for (const row of this.readRecordRowsBySourceFiles(delta.harness, delta.deleteSourceFiles)) {
+        deletedById.set(row.record_id, row);
+      }
+    }
+    if (delta.deleteRecordIds.length > 0) {
+      for (const row of this.readRecordRowsByIds(delta.harness, delta.deleteRecordIds)) {
+        deletedById.set(row.record_id, row);
+      }
+    }
+    if (deletedById.size > 0) {
+      const dedupKeys = Array.from(deletedById.keys());
+      for (let start = 0; start < dedupKeys.length; start += IN_BATCH_SIZE) {
+        const batch = dedupKeys.slice(start, start + IN_BATCH_SIZE);
+        this.db
+          .prepare(
+            `DELETE FROM usage_dedup
+             WHERE harness = ? AND dedup_key IN (${batch.map(() => "?").join(",")})`,
+          )
+          .run(delta.harness, ...batch);
+      }
+      const rowIds = Array.from(deletedById.values()).map((row) => row.id);
+      for (let start = 0; start < rowIds.length; start += IN_BATCH_SIZE) {
+        const batch = rowIds.slice(start, start + IN_BATCH_SIZE);
+        this.db
+          .prepare(`DELETE FROM usage_records WHERE id IN (${batch.map(() => "?").join(",")})`)
+          .run(...batch);
+      }
+      for (const row of deletedById.values()) {
+        cloudDeletes.set(cloudKey(delta.harness, row.record_id), {
+          harness: delta.harness,
+          id: row.record_id,
+          timestamp: row.timestamp_ms,
+        });
+      }
+    }
+
+    // Step 2b：先批量查询库内既有行与 dedup，再按 source_file 归属归并
+    // delta.upserts。否则同轮 A/B 同时出现时，B 会在批内顶掉 A 的合法更新，
+    // 随后又被跨文件守卫跳过，导致 A 的同文件更新被静默丢弃。
+    const candidateIds = Array.from(new Set(delta.upserts.map((entry) => entry.record.id)));
+    const existingById = new Map(
+      this.readRecordRowsByIds(delta.harness, candidateIds).map((row) => [row.record_id, row]),
+    );
+    const existingDedup = this.filterExistingDedupKeys(delta.harness, candidateIds);
+
+    const entries = new Map<string, DeltaRecordEntry>();
+    for (const entry of delta.upserts) {
+      const id = entry.record.id;
+      const existingRow = existingById.get(id);
+      const previous = entries.get(id);
+      if (existingRow !== undefined) {
+        // 已存在行：只接受 always 且同来源（或来源未知）的更新；if_missing 与
+        // 跨文件条目一律不参与，避免顶掉 winner 后又被跨文件守卫跳过。
+        if (entry.overwrite !== "always") continue;
+        // v6→v7 升级后 existingRow.source_file 可能为 NULL；此时同批先序
+        // winner 的来源由 previous.sourceFile 携带，必须一并合取，否则后序
+        // 跨文件 B 会顶掉 A 并永久抢占 source_file。
+        const heldSource = existingRow.source_file ?? previous?.sourceFile ?? null;
+        if (
+          heldSource !== null &&
+          entry.sourceFile !== null &&
+          heldSource !== entry.sourceFile
+        ) {
+          continue;
+        }
+        entries.set(id, entry);
+        continue;
+      }
+      if (previous === undefined) {
+        entries.set(id, entry);
+        continue;
+      }
+      // 新行（含本轮刚删除后重写）：always 仅可覆写同来源（或来源未知）的
+      // 前项；跨文件共享 ID 保留先见 winner。
+      if (entry.overwrite !== "always") continue;
+      if (
+        previous.sourceFile !== null &&
+        entry.sourceFile !== null &&
+        previous.sourceFile !== entry.sourceFile
+      ) {
+        continue;
+      }
+      entries.set(id, entry);
+    }
+
+    for (const entry of entries.values()) {
+      const canonical = canonicalRecord(entry.record);
+      const existingRow = existingById.get(canonical.id);
+      if (
+        entry.overwrite !== "always" &&
+        (existingRow !== undefined || existingDedup.has(canonical.id))
+      ) {
+        continue;
+      }
+      if (existingRow !== undefined) {
+        // always 只允许覆写同一来源文件（或来源未知）的记录：两文件共享同
+        // record.id 时，其他文件的 winner 必须按 first-wins 保留。
+        if (
+          entry.overwrite === "always" &&
+          existingRow.source_file !== null &&
+          entry.sourceFile !== null &&
+          existingRow.source_file !== entry.sourceFile
+        ) {
+          continue;
+        }
+        const existingRecord = mapRecordRow(existingRow, false);
+        if (sameUsageRecord(canonical, existingRecord)) {
+          if (existingRow.source_file === null && entry.sourceFile !== null) {
+            this.db
+              .prepare("UPDATE usage_records SET source_file = ? WHERE id = ?")
+              .run(entry.sourceFile, existingRow.id);
+          }
+          continue;
+        }
+        const withCost = this.recordWithCost(canonical, costRowOf(existingRow), getResolver);
+        this.updateRecordRow(existingRow.id, withCost, entry.sourceFile);
+        this.upsertDedupRow(delta.harness, withCost.id, existingRow.id, now);
+        dataChanged = true;
+        cloudUpserts.set(cloudKey(delta.harness, withCost.id), withCost);
+        cloudDeletes.delete(cloudKey(delta.harness, withCost.id));
+        continue;
+      }
+
+      const deletedRow = deletedById.get(canonical.id);
+      const withCost = this.recordWithCost(
+        canonical,
+        deletedRow === undefined ? undefined : costRowOf(deletedRow),
+        getResolver,
+      );
+      const rowId = this.insertRecordRow(withCost, entry.sourceFile);
+      this.upsertDedupRow(delta.harness, withCost.id, rowId, now);
+      if (
+        deletedRow === undefined ||
+        !sameUsageRecord(canonical, mapRecordRow(deletedRow, false))
+      ) {
+        dataChanged = true;
+      }
+      cloudUpserts.set(cloudKey(delta.harness, withCost.id), withCost);
+      cloudDeletes.delete(cloudKey(delta.harness, withCost.id));
+    }
+
+    // 被删除且未被 upserts 恢复的记录构成真实删除。
+    for (const row of deletedById.values()) {
+      if (!entries.has(row.record_id)) dataChanged = true;
+    }
+
+    // Step 2c：游标与来源摘要。
+    this.deleteCursorPaths(delta.harness, delta.deletedCursorPaths);
+    this.writeChangedCursors(delta.changedCursors, now);
+    return dataChanged;
+  }
+
+  private applyReplaceSourceDelta(
+    delta: Extract<HarnessSyncDelta, { mode: "replace_source" }>,
+    now: number,
+    cloudReplaced: Array<{ harness: HarnessId; records: UsageRecord[] }>,
+    getResolver: () => ModelPricingResolver<ModelPricingInfo>,
+  ): boolean {
+    const oldRows = this.db
+      .prepare("SELECT * FROM usage_records WHERE harness = ?")
+      .all(delta.harness) as unknown as RecordRow[];
+    const oldById = new Map(oldRows.map((row) => [row.record_id, row]));
+
+    const newById = new Map<string, { record: UsageRecord; sourceFile: string | null }>();
+    for (const entry of delta.records) {
+      const canonical = canonicalRecord(entry.record);
+      if (newById.has(canonical.id)) continue;
+      newById.set(canonical.id, { record: canonical, sourceFile: entry.sourceFile });
+    }
+
+    let recordsDiffer = oldRows.length !== newById.size;
+    let needsSourceFileBackfill = false;
+    const finalEntries: Array<{ record: UsageRecord; sourceFile: string | null }> = [];
+    for (const [id, entry] of newById) {
+      const oldRow = oldById.get(id);
+      if (oldRow === undefined) {
+        recordsDiffer = true;
+      } else {
+        if (!sameUsageRecord(entry.record, mapRecordRow(oldRow, false))) recordsDiffer = true;
+        if (oldRow.source_file !== entry.sourceFile) needsSourceFileBackfill = true;
+      }
+      finalEntries.push({
+        record: this.recordWithCost(
+          entry.record,
+          oldRow === undefined ? undefined : costRowOf(oldRow),
+          getResolver,
+        ),
+        sourceFile: entry.sourceFile,
+      });
+    }
+
+    if (recordsDiffer || needsSourceFileBackfill || delta.resetDedup) {
+      if (oldRows.length > 0) {
+        this.db.prepare("DELETE FROM usage_records WHERE harness = ?").run(delta.harness);
+      }
+      // 同库刷新（resetDedup=false）不得清空历史 dedup 账本：旧键可能仍代表
+      // 有效历史，只有来源级重建才允许重置。
+      if (delta.resetDedup) {
+        const hasDedup =
+          this.db
+            .prepare("SELECT 1 AS found FROM usage_dedup WHERE harness = ? LIMIT 1")
+            .get(delta.harness) !== undefined;
+        if (hasDedup) {
+          this.db.prepare("DELETE FROM usage_dedup WHERE harness = ?").run(delta.harness);
+        }
+      }
+      for (const entry of finalEntries) {
+        const rowId = this.insertRecordRow(entry.record, entry.sourceFile);
+        this.upsertDedupRow(delta.harness, entry.record.id, rowId, now);
+      }
+    }
+    const hasCursors =
+      this.db
+        .prepare("SELECT 1 AS found FROM session_log_sync WHERE harness = ? LIMIT 1")
+        .get(delta.harness) !== undefined;
+    if (hasCursors) {
+      this.db.prepare("DELETE FROM session_log_sync WHERE harness = ?").run(delta.harness);
+    }
+    this.writeChangedCursors(delta.cursors, now);
+
+    // 仅记录集合真实变化才递增 revision/发云事件；单纯 source_file 回填或
+    // 空 resetDedup 不伪造变更。
+    if (recordsDiffer) {
+      cloudReplaced.push({
+        harness: delta.harness,
+        records: finalEntries.map((entry) => entry.record),
+      });
+    }
+    return recordsDiffer;
+  }
+
+  private enqueueCloudDelta(delta: CloudDeltaInput, now: number): void {
+    const binding = this.cloudSync.getActiveBinding();
+    if (!binding || binding.status !== "active") return;
+    const secret = this.cloudSecretProvider();
+    if (secret === null) {
+      this.cloudSync.setBindingStatus(binding.accountId, "needs_reauth", now);
+      return;
+    }
+    const diff = computeCloudDelta(
+      delta,
+      (harness, keys) => this.cloudSync.getProjectionForKeys(binding.streamId, harness, keys),
+      (harness) => this.cloudSync.getProjectionForHarness(binding.streamId, harness),
+      secret,
+      binding.uploadProject,
+    );
+    this.cloudSync.enqueueEvents(binding, [...diff.upserts, ...diff.deletes], now);
   }
 
   commitSnapshot(
@@ -1599,6 +2447,158 @@ export class UsageStore {
           .all(harness)
       : this.db.prepare("SELECT * FROM usage_records ORDER BY timestamp_ms DESC, id ASC").all()) as unknown as RecordRow[];
     return rows.map((row) => mapRecordRow(row));
+  }
+
+  /** v6 升级后历史记录 source_file 仍为 NULL 的来源（首次删改需回退单源重建）。 */
+  hasNullSourceFile(harness: HarnessId): boolean {
+    return (
+      this.db
+        .prepare(
+          "SELECT 1 AS found FROM usage_records WHERE harness = ? AND source_file IS NULL LIMIT 1",
+        )
+        .get(harness) !== undefined
+    );
+  }
+
+  /** 只读取指定 record_id 的已有记录（增量补齐候选判定用，O(候选数)）。 */
+  readNormalizedRecordsByIds(
+    harness: HarnessId,
+    ids: readonly string[],
+  ): Map<string, UsageRecord> {
+    const records = new Map<string, UsageRecord>();
+    for (let start = 0; start < ids.length; start += IN_BATCH_SIZE) {
+      const batch = ids.slice(start, start + IN_BATCH_SIZE);
+      if (batch.length === 0) continue;
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM usage_records
+           WHERE harness = ? AND record_id IN (${batch.map(() => "?").join(",")})`,
+        )
+        .all(harness, ...batch) as unknown as RecordRow[];
+      for (const row of rows) {
+        const record = mapRecordRow(row);
+        records.set(record.id, record);
+      }
+    }
+    return records;
+  }
+
+  /** 按会话读取已有记录（Qoder state.json 补差、项目改名局部更新）。 */
+  readNormalizedRecordsBySession(harness: HarnessId, sessionId: string): UsageRecord[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM usage_records WHERE harness = ? AND session_id = ? ORDER BY timestamp_ms DESC, id ASC",
+      )
+      .all(harness, sessionId) as unknown as RecordRow[];
+    return rows.map((row) => mapRecordRow(row));
+  }
+
+  /** session_id → 已落库项目名集合；项目改名检查在 O(会话数) 内完成。 */
+  readSessionProjects(harness: HarnessId): Map<string, string[]> {
+    const rows = this.db
+      .prepare("SELECT DISTINCT session_id, project FROM usage_records WHERE harness = ?")
+      .all(harness) as unknown as Array<{ session_id: string; project: string }>;
+    const projects = new Map<string, string[]>();
+    for (const row of rows) {
+      const list = projects.get(row.session_id) ?? [];
+      if (!list.includes(row.project)) list.push(row.project);
+      projects.set(row.session_id, list);
+    }
+    return projects;
+  }
+
+  /** 兼容适配层：读取指定 record_id 的 source_file 归属（跨文件 first-wins 校验）。 */
+  readRecordSourcesByIds(
+    harness: HarnessId,
+    ids: readonly string[],
+  ): Map<string, string | null> {
+    const sources = new Map<string, string | null>();
+    for (let start = 0; start < ids.length; start += IN_BATCH_SIZE) {
+      const batch = ids.slice(start, start + IN_BATCH_SIZE);
+      if (batch.length === 0) continue;
+      const rows = this.db
+        .prepare(
+          `SELECT record_id, source_file FROM usage_records
+           WHERE harness = ? AND record_id IN (${batch.map(() => "?").join(",")})`,
+        )
+        .all(harness, ...batch) as unknown as Array<{
+        record_id: string;
+        source_file: string | null;
+      }>;
+      for (const row of rows) sources.set(row.record_id, row.source_file);
+    }
+    return sources;
+  }
+
+  /** 兼容适配层：按 (harness, source_file) 读取将被删除的记录 ID。 */
+  readRecordIdsBySourceFiles(harness: HarnessId, sourceFiles: readonly string[]): string[] {
+    const ids: string[] = [];
+    for (let start = 0; start < sourceFiles.length; start += IN_BATCH_SIZE) {
+      const batch = sourceFiles.slice(start, start + IN_BATCH_SIZE);
+      if (batch.length === 0) continue;
+      const rows = this.db
+        .prepare(
+          `SELECT record_id FROM usage_records
+           WHERE harness = ? AND source_file IN (${batch.map(() => "?").join(",")})`,
+        )
+        .all(harness, ...batch) as unknown as Array<{ record_id: string }>;
+      for (const row of rows) ids.push(row.record_id);
+    }
+    return ids;
+  }
+
+  /** 仅查询候选 dedup_key 是否已存在，替代全表 getDedupKeys（O(候选数)）。 */
+  filterExistingDedupKeys(harness: HarnessId, keys: readonly string[]): Set<string> {
+    const existing = new Set<string>();
+    for (let start = 0; start < keys.length; start += IN_BATCH_SIZE) {
+      const batch = keys.slice(start, start + IN_BATCH_SIZE);
+      if (batch.length === 0) continue;
+      const rows = this.db
+        .prepare(
+          `SELECT dedup_key FROM usage_dedup
+           WHERE harness = ? AND dedup_key IN (${batch.map(() => "?").join(",")})`,
+        )
+        .all(harness, ...batch) as unknown as Array<{ dedup_key: string }>;
+      for (const row of rows) existing.add(row.dedup_key);
+    }
+    return existing;
+  }
+
+  private readRecordRowsByIds(harness: HarnessId, ids: readonly string[]): RecordRow[] {
+    const rows: RecordRow[] = [];
+    for (let start = 0; start < ids.length; start += IN_BATCH_SIZE) {
+      const batch = ids.slice(start, start + IN_BATCH_SIZE);
+      if (batch.length === 0) continue;
+      rows.push(
+        ...(this.db
+          .prepare(
+            `SELECT * FROM usage_records
+             WHERE harness = ? AND record_id IN (${batch.map(() => "?").join(",")})`,
+          )
+          .all(harness, ...batch) as unknown as RecordRow[]),
+      );
+    }
+    return rows;
+  }
+
+  private readRecordRowsBySourceFiles(
+    harness: HarnessId,
+    sourceFiles: readonly string[],
+  ): RecordRow[] {
+    const rows: RecordRow[] = [];
+    for (let start = 0; start < sourceFiles.length; start += IN_BATCH_SIZE) {
+      const batch = sourceFiles.slice(start, start + IN_BATCH_SIZE);
+      if (batch.length === 0) continue;
+      rows.push(
+        ...(this.db
+          .prepare(
+            `SELECT * FROM usage_records
+             WHERE harness = ? AND source_file IN (${batch.map(() => "?").join(",")})`,
+          )
+          .all(harness, ...batch) as unknown as RecordRow[]),
+      );
+    }
+    return rows;
   }
 
   /**

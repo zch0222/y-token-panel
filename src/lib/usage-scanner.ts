@@ -1,36 +1,54 @@
 import { readAntigravityUsage } from "@/lib/antigravity";
-import { readAntigravityUsageIncremental } from "@/lib/antigravity-incremental";
+import {
+  readAntigravityUsageDelta,
+  readAntigravityUsageIncremental,
+} from "@/lib/antigravity-incremental";
 import { readClaudeUsage } from "@/lib/claude";
-import { readClaudeUsageIncremental } from "@/lib/claude-incremental";
+import { readClaudeUsageDelta, readClaudeUsageIncremental } from "@/lib/claude-incremental";
 import { readCodeBuddyUsage } from "@/lib/codebuddy";
 import { readCodexUsage } from "@/lib/codex";
-import { readCodexUsageIncremental } from "@/lib/codex-incremental";
+import { readCodexUsageDelta, readCodexUsageIncremental } from "@/lib/codex-incremental";
 import { readDevinUsage } from "@/lib/devin";
-import { readDevinUsageIncremental } from "@/lib/devin-incremental";
+import { readDevinUsageDelta, readDevinUsageIncremental } from "@/lib/devin-incremental";
 import { readDshUsage } from "@/lib/dsh";
-import { readDshUsageIncremental } from "@/lib/dsh-incremental";
+import { readDshUsageDelta, readDshUsageIncremental } from "@/lib/dsh-incremental";
 import { readKcodeUsage } from "@/lib/kcode";
 import { readOpenCodeUsage, resolveOpenCodeDatabasePath } from "@/lib/opencode";
 import { readPiDesktopUsage } from "@/lib/pi-desktop";
 import { readQoderUsage } from "@/lib/qoder";
-import { readQoderUsageIncremental } from "@/lib/qoder-incremental";
+import { readQoderUsageDelta, readQoderUsageIncremental } from "@/lib/qoder-incremental";
 import { readStepCodeUsage } from "@/lib/stepcode";
-import { readStepCodeUsageIncremental } from "@/lib/stepcode-incremental";
+import {
+  readStepCodeUsageDelta,
+  readStepCodeUsageIncremental,
+} from "@/lib/stepcode-incremental";
 import { readWorkBuddyUsage } from "@/lib/workbuddy";
 import {
+  readCodeBuddyUsageDelta,
   readCodeBuddyUsageIncremental,
+  readKcodeUsageDelta,
   readKcodeUsageIncremental,
+  readPiDesktopUsageDelta,
   readPiDesktopUsageIncremental,
+  readWorkBuddyUsageDelta,
   readWorkBuddyUsageIncremental,
 } from "@/lib/wholefile-incremental";
 import { readZcodeUsage, resolveZcodeDatabasePath } from "@/lib/zcode";
-import { readSqliteSourceIncremental } from "@/lib/sqlite-incremental";
+import {
+  readSqliteSourceDelta,
+  readSqliteSourceIncremental,
+} from "@/lib/sqlite-incremental";
 import type { HarnessId, HarnessUsage, UsageResponse } from "@/lib/usage";
 import type {
   UsageIncrementalCommit,
   UsageStore,
 } from "@/lib/usage-store";
-import { canonicalRecord, type IncrementalUsageResult } from "@/lib/incremental-core";
+import {
+  canonicalRecord,
+  type HarnessSyncDelta,
+  type IncrementalDeltaResult,
+  type IncrementalUsageResult,
+} from "@/lib/incremental-core";
 
 export type UsageReader = () => Promise<HarnessUsage>;
 
@@ -63,6 +81,20 @@ async function readZcodeUsageIncremental(store: UsageStore): Promise<Incremental
 
 function readOpenCodeUsageIncremental(store: UsageStore): Promise<IncrementalUsageResult> {
   return readSqliteSourceIncremental(
+    store,
+    "opencode",
+    resolveOpenCodeDatabasePath(),
+    readOpenCodeUsage,
+  );
+}
+
+async function readZcodeUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
+  const databasePath = await resolveZcodeDatabasePath();
+  return readSqliteSourceDelta(store, "zcode", databasePath, readZcodeUsage);
+}
+
+function readOpenCodeUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
+  return readSqliteSourceDelta(
     store,
     "opencode",
     resolveOpenCodeDatabasePath(),
@@ -235,4 +267,62 @@ export async function scanUsageForStorage(
     throw new Error("增量 reader 事务与成功来源数不一致");
   }
   return { usage: combineUsageResults(results), incrementals: transactions };
+}
+
+/** Phase 2 生产入口：13 个来源的 Delta reader（每个只触碰自己的来源）。 */
+const deltaReaders: Array<{
+  harness: HarnessId;
+  delta: (store: UsageStore) => Promise<IncrementalDeltaResult>;
+}> = [
+  { harness: "codebuddy", delta: readCodeBuddyUsageDelta },
+  { harness: "workbuddy", delta: readWorkBuddyUsageDelta },
+  { harness: "qoder", delta: readQoderUsageDelta },
+  { harness: "zcode", delta: readZcodeUsageDelta },
+  { harness: "opencode", delta: readOpenCodeUsageDelta },
+  { harness: "kcode", delta: readKcodeUsageDelta },
+  { harness: "claude", delta: readClaudeUsageDelta },
+  { harness: "codex", delta: readCodexUsageDelta },
+  { harness: "dsh", delta: readDshUsageDelta },
+  { harness: "antigravity", delta: readAntigravityUsageDelta },
+  { harness: "pidesktop", delta: readPiDesktopUsageDelta },
+  { harness: "devin", delta: readDevinUsageDelta },
+  { harness: "stepcode", delta: readStepCodeUsageDelta },
+];
+
+/**
+ * 纯 Delta 扫描：单来源刷新只运行目标来源（完全不读/不提交其他来源）；
+ * 全量刷新并行运行 13 个来源，单个来源失败被安全省略（其库内记录、来源
+ * 摘要、dedup 与游标保持不动），全部失败才抛出。
+ */
+export async function scanUsageDeltasForStorage(
+  store: UsageStore,
+  onlyHarness?: HarnessId,
+): Promise<{ deltas: HarnessSyncDelta[]; syncedAt: number }> {
+  if (onlyHarness !== undefined) {
+    const entry = deltaReaders.find((candidate) => candidate.harness === onlyHarness);
+    if (!entry) throw new Error(`未知用量来源: ${onlyHarness}`);
+    const result = await entry.delta(store);
+    return { deltas: [result.delta], syncedAt: Date.now() };
+  }
+
+  const settled = await Promise.allSettled(
+    deltaReaders.map((entry) => entry.delta(store)),
+  );
+  const deltas: HarnessSyncDelta[] = [];
+  let firstError: unknown;
+  for (const [index, outcome] of settled.entries()) {
+    if (outcome.status === "fulfilled") {
+      deltas.push(outcome.value.delta);
+      continue;
+    }
+    firstError ??= outcome.reason;
+    console.error(
+      `[usage] 来源 ${deltaReaders[index]!.harness} 本轮同步失败，已保留最后成功数据`,
+      outcome.reason,
+    );
+  }
+  if (deltas.length === 0) {
+    throw firstError instanceof Error ? firstError : new Error(String(firstError));
+  }
+  return { deltas, syncedAt: Date.now() };
 }

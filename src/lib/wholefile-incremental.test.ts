@@ -12,9 +12,9 @@ import type { IncrementalUsageResult } from "@/lib/incremental-core";
 import type { UsageResponse } from "@/lib/usage";
 import { UsageStore } from "@/lib/usage-store";
 import { readCodeBuddyUsage } from "@/lib/codebuddy";
-import { readCodeBuddyUsageIncremental } from "@/lib/wholefile-incremental";
+import { readCodeBuddyUsageDelta, readCodeBuddyUsageIncremental } from "@/lib/wholefile-incremental";
 import { readPiDesktopUsage } from "@/lib/pi-desktop";
-import { readPiDesktopUsageIncremental } from "@/lib/wholefile-incremental";
+import { readPiDesktopUsageDelta, readPiDesktopUsageIncremental } from "@/lib/wholefile-incremental";
 import { readWorkBuddyUsage } from "@/lib/workbuddy";
 import { readWorkBuddyUsageIncremental } from "@/lib/wholefile-incremental";
 import { readKcodeUsage } from "@/lib/kcode";
@@ -272,7 +272,8 @@ describe("整读型增量引擎（CodeBuddy / WorkBuddy / KCode）", () => {
         jsonl(codebuddyItem("assistant-9", { timestamp: BASE_MS + 6000 })),
       );
       const grown = await sync(readCodeBuddyUsageIncremental);
-      expect(grown.stats.rebuilds).toBe(1);
+      // 新增文件只解析新文件（不再全源重建）。
+      expect(grown.stats.rebuilds).toBe(0);
       expect(grown.usage.records).toHaveLength(2);
       expect(await readCodeBuddyUsage()).toMatchObject({ records: grown.usage.records });
 
@@ -762,7 +763,8 @@ describe("整读型增量引擎（CodeBuddy / WorkBuddy / KCode）", () => {
       const fileB = path.join(directory, "bbbbbbbb-0000-0000-0000-000000000002.jsonl");
       await writeFile(fileB, piFile(piLine("op-0002", 4000)));
       const grown = await sync(readPiDesktopUsageIncremental);
-      expect(grown.stats.rebuilds).toBe(1);
+      // 新增文件只解析新文件（不再全源重建）。
+      expect(grown.stats.rebuilds).toBe(0);
       expect(grown.usage.records).toHaveLength(2);
 
       await rm(fileA);
@@ -819,5 +821,167 @@ describe("整读型增量引擎（CodeBuddy / WorkBuddy / KCode）", () => {
         "renamed",
       );
     });
+
+    it("增量新建会话直接应用 pi.sqlite 标签；删除会话不被 relabels 复活", async () => {
+      const directory = await sessionsDir();
+      const sessionA = "aaaaaaaa-0000-0000-0000-000000000001";
+      const sessionB = "bbbbbbbb-0000-0000-0000-000000000002";
+      await writeFile(
+        path.join(directory, `${sessionA}.jsonl`),
+        piSessionFile(sessionA, piLine("op-0001", 0)),
+      );
+      await writeProjectDatabase({ [sessionA]: "project-a" });
+      const cold = await readPiDesktopUsageDelta(store);
+      store.commitDeltas([cold.delta], now);
+      expect(
+        store.readNormalizedRecords("pidesktop").find((record) => record.sessionId === sessionA)
+          ?.project,
+      ).toBe("project-a");
+
+      await writeFile(
+        path.join(directory, `${sessionB}.jsonl`),
+        piSessionFile(sessionB, piLine("op-0002", 4000)),
+      );
+      await writeProjectDatabase({ [sessionA]: "project-a", [sessionB]: "project-b" });
+      const grown = await readPiDesktopUsageDelta(store);
+      expect(grown.stats.rebuilds).toBe(0);
+      store.commitDeltas([grown.delta], now);
+      expect(
+        store.readNormalizedRecords("pidesktop").find((record) => record.sessionId === sessionB)
+          ?.project,
+      ).toBe("project-b");
+
+      // 删除 sessionB：relabels 不能把旧 DB 记录写回复活。
+      await rm(path.join(directory, `${sessionB}.jsonl`));
+      const shrunk = await readPiDesktopUsageDelta(store);
+      store.commitDeltas([shrunk.delta], now);
+      expect(store.readNormalizedRecords("pidesktop").map((record) => record.sessionId)).toEqual([
+        sessionA,
+      ]);
+    });
+  });
+});
+
+describe("整读型 Delta + commitDeltas 局部删改", () => {
+  let root: string;
+  let store: UsageStore;
+  let now = 1_794_100_000_000;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "wholefile-delta-"));
+    process.env.CODEBUDDY_DATA_DIR = path.join(root, "codebuddy");
+    store = new UsageStore(path.join(root, "usage.sqlite"));
+  });
+
+  afterEach(async () => {
+    store.close();
+    delete process.env.CODEBUDDY_DATA_DIR;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  async function commitDelta(): Promise<Awaited<ReturnType<typeof readCodeBuddyUsageDelta>>> {
+    const result = await readCodeBuddyUsageDelta(store);
+    store.commitDeltas([result.delta], now);
+    now += 1000;
+    return result;
+  }
+
+  it("新增文件零重建；单文件删除与重写在 source_file 完备后局部生效", async () => {
+    const directory = path.join(root, "codebuddy", "p--code-demo");
+    await mkdir(directory, { recursive: true });
+    const fileA = path.join(directory, "a.jsonl");
+    const fileB = path.join(directory, "b.jsonl");
+    await writeFile(fileA, jsonl(codebuddyItem()));
+
+    const cold = await commitDelta();
+    expect(cold.delta.mode).toBe("replace_source");
+    expect(cold.stats.rebuilds).toBe(1);
+
+    // 新增文件：只解析新文件。
+    await writeFile(fileB, jsonl(codebuddyItem("assistant-9", { timestamp: BASE_MS + 6000 })));
+    const grown = await commitDelta();
+    expect(grown.delta.mode).toBe("incremental");
+    expect(grown.stats.rebuilds).toBe(0);
+    expect(store.readNormalizedRecords("codebuddy")).toHaveLength(2);
+    const db = new DatabaseSync(path.join(root, "usage.sqlite"), { readOnly: true });
+    expect(
+      db.prepare("SELECT COUNT(*) AS n FROM usage_records WHERE source_file IS NOT NULL").get(),
+    ).toEqual({ n: 2 });
+    db.close();
+
+    // 单文件删除：按 source_file 局部删除，不重建。
+    await rm(fileB);
+    const shrunk = await commitDelta();
+    expect(shrunk.delta.mode).toBe("incremental");
+    expect(shrunk.stats.rebuilds).toBe(0);
+    expect(shrunk.delta.mode === "incremental" && shrunk.delta.deleteSourceFiles).toEqual([fileB]);
+    expect(store.readNormalizedRecords("codebuddy")).toHaveLength(1);
+
+    // 单文件重写：局部删除 + 重读，不重建。
+    await writeFile(fileA, jsonl(codebuddyItem("assistant-1", { timestamp: BASE_MS + 9000 })));
+    const rewritten = await commitDelta();
+    expect(rewritten.delta.mode).toBe("incremental");
+    expect(rewritten.stats.rebuilds).toBe(0);
+    expect(
+      rewritten.delta.mode === "incremental" && rewritten.delta.deleteSourceFiles,
+    ).toEqual([fileA]);
+    const baseline = await readCodeBuddyUsage();
+    expect(store.readNormalizedRecords("codebuddy")).toEqual(baseline.records);
+  });
+
+  it("两文件共享同 ID：文件 B 增量整读更新不覆写文件 A 的 winner", async () => {
+    const directory = path.join(root, "codebuddy", "p--code-demo");
+    await mkdir(directory, { recursive: true });
+    const fileA = path.join(directory, "a.jsonl");
+    const fileB = path.join(directory, "b.jsonl");
+    await writeFile(fileA, jsonl(codebuddyItem()));
+    await writeFile(
+      fileB,
+      jsonl(codebuddyItem("assistant-1", { timestamp: BASE_MS + 5000 })),
+    );
+    const cold = await readCodeBuddyUsageDelta(store);
+    store.commitDeltas([cold.delta], now);
+    expect(
+      store.readNormalizedRecords("codebuddy").find((record) => record.id === "codebuddy:session-a:assistant-1")
+        ?.timestamp,
+    ).toBe(BASE_MS);
+
+    // b.jsonl 追加新行（整读更新，overwrite: always）；共享 ID 的 winner 属于
+    // a.jsonl，必须按 first-wins 保留，不能被 b.jsonl 的新内容覆写。
+    await appendFile(
+      fileB,
+      jsonl(codebuddyItem("assistant-9", { timestamp: BASE_MS + 6000 })),
+    );
+    const grown = await readCodeBuddyUsageDelta(store);
+    expect(grown.delta.mode).toBe("incremental");
+    store.commitDeltas([grown.delta], now);
+    const records = store.readNormalizedRecords("codebuddy");
+    expect(records.find((record) => record.id === "codebuddy:session-a:assistant-1")?.timestamp).toBe(BASE_MS);
+    expect(records.find((record) => record.id === "codebuddy:session-a:assistant-9")).toBeDefined();
+    expect(records).toEqual((await readCodeBuddyUsage()).records);
+  });
+
+  it("兼容层 readCodeBuddyUsageIncremental 跨文件共享 ID 不覆写 winner", async () => {
+    const directory = path.join(root, "codebuddy", "p--code-demo");
+    await mkdir(directory, { recursive: true });
+    const fileA = path.join(directory, "a.jsonl");
+    const fileB = path.join(directory, "b.jsonl");
+    await writeFile(fileA, jsonl(codebuddyItem()));
+    await writeFile(
+      fileB,
+      jsonl(codebuddyItem("assistant-1", { timestamp: BASE_MS + 5000 })),
+    );
+    const cold = await readCodeBuddyUsageDelta(store);
+    store.commitDeltas([cold.delta], now);
+
+    await appendFile(
+      fileB,
+      jsonl(codebuddyItem("assistant-9", { timestamp: BASE_MS + 6000 })),
+    );
+    const legacy = await readCodeBuddyUsageIncremental(store);
+    expect(
+      legacy.usage.records.find((record) => record.id === "codebuddy:session-a:assistant-1")
+        ?.timestamp,
+    ).toBe(BASE_MS);
   });
 });

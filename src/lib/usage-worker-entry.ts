@@ -1,4 +1,4 @@
-import { scanUsageForStorage } from "@/lib/usage-scanner";
+import { scanUsageDeltasForStorage } from "@/lib/usage-scanner";
 import { UsageStore, type UsageCommitResult } from "@/lib/usage-store";
 import { HARNESS_OPTIONS, type HarnessId } from "@/lib/usage";
 
@@ -21,8 +21,8 @@ export async function runUsageScanInWorker(
   try {
     store.markSyncStarted();
     syncStarted = true;
-    const { usage, incrementals } = await scanUsageForStorage(store, harness);
-    return store.commitSnapshot(usage, Date.now(), incrementals);
+    const { deltas, syncedAt } = await scanUsageDeltasForStorage(store, harness);
+    return store.commitDeltas(deltas, Date.now(), syncedAt);
   } catch (error) {
     if (syncStarted) {
       try {

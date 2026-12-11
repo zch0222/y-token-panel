@@ -10,23 +10,25 @@ import {
   CLAUDE_LOOKBACK_BYTES,
   canonicalRecord,
   emptyIncrementalStats,
+  FILE_IO_CONCURRENCY,
   fingerprintAt,
   lastCompleteLineEnd,
+  mapBounded,
+  materializeIncrementalResult,
+  unavailableSourceDelta,
+  newFilesRequireRebuild,
   readRange,
   sameUsageRecord,
   sessionLogState,
-  sortUsageRecords,
   validCursorShape,
+  type DeltaRecordEntry,
+  type IncrementalDeltaResult,
   type IncrementalFileBase,
   type IncrementalStats,
   type IncrementalUsageResult,
 } from "@/lib/incremental-core";
-import type { HarnessUsage, UsageRecord } from "@/lib/usage";
-import type {
-  UsageIncrementalCommit,
-  UsageSessionLogState,
-  UsageStore,
-} from "@/lib/usage-store";
+import type { UsageRecord } from "@/lib/usage";
+import type { UsageSessionLogState, UsageStore } from "@/lib/usage-store";
 
 interface ClaudeFile extends IncrementalFileBase {
   name: string;
@@ -156,38 +158,21 @@ async function discoverClaudeFiles(source: string): Promise<Discovery> {
       }
     }
   }
+  files.sort((a, b) => a.filePath.localeCompare(b.filePath));
   return { source, files, scannedFiles, skippedFiles };
 }
 
-function result(
-  discovery: Discovery,
-  records: UsageRecord[],
-  skippedFiles: number,
-  cursors: UsageSessionLogState[],
-  reset: boolean,
-  stats: IncrementalStats,
-): IncrementalUsageResult {
-  sortUsageRecords(records);
-  const usage: HarnessUsage = {
-    harness: "claude",
-    records,
+function summaryOf(discovery: Discovery, skippedFiles: number) {
+  return {
     scannedFiles: discovery.scannedFiles,
     skippedFiles: discovery.skippedFiles + skippedFiles,
     source: discovery.source,
     sourceAvailable: true,
   };
-  const transaction: UsageIncrementalCommit = {
-    harness: "claude",
-    resetCursors: reset,
-    resetDedup: reset,
-    cursors,
-  };
-  return { usage, transaction, stats };
 }
 
 async function importWholeFile(
   file: ClaudeFile,
-  seen: Set<string>,
   stats: IncrementalStats,
 ): Promise<{ records: UsageRecord[]; cursor: UsageSessionLogState }> {
   // discovery 的 size/mtime 是本轮游标元数据基准。只读该尺寸内的旧前缀，
@@ -202,14 +187,8 @@ async function importWholeFile(
     buffer.subarray(0, cursorOffset).toString("utf8"),
     parseContextOf(file),
   );
-  const records: UsageRecord[] = [];
-  for (const record of parsed.records) {
-    if (seen.has(record.id)) continue;
-    seen.add(record.id);
-    records.push(canonicalRecord(record));
-  }
   return {
-    records,
+    records: parsed.records,
     cursor: sessionLogState(
       "claude",
       file,
@@ -220,22 +199,46 @@ async function importWholeFile(
   };
 }
 
-async function fullImport(discovery: Discovery, stats: IncrementalStats): Promise<IncrementalUsageResult> {
-  const records: UsageRecord[] = [];
+/** 冷导入 / 来源级重建：并发读解析，按文件序串行 first-wins 去重。 */
+async function fullImportDelta(
+  discovery: Discovery,
+  stats: IncrementalStats,
+): Promise<IncrementalDeltaResult> {
+  const loaded = await mapBounded(discovery.files, FILE_IO_CONCURRENCY, async (file) => {
+    try {
+      return { file, ...(await importWholeFile(file, stats)) };
+    } catch {
+      return null;
+    }
+  });
+  const records: Array<{ record: UsageRecord; sourceFile: string | null }> = [];
   const cursors: UsageSessionLogState[] = [];
   const seen = new Set<string>();
   let skippedFiles = 0;
-  for (const file of discovery.files) {
-    try {
-      const imported = await importWholeFile(file, seen, stats);
-      records.push(...imported.records);
-      cursors.push(imported.cursor);
-    } catch {
+  for (const item of loaded) {
+    if (item === null) {
       skippedFiles += 1;
+      continue;
     }
+    for (const record of item.records) {
+      if (seen.has(record.id)) continue;
+      seen.add(record.id);
+      records.push({ record: canonicalRecord(record), sourceFile: item.file.filePath });
+    }
+    cursors.push(item.cursor);
   }
   stats.rebuilds += 1;
-  return result(discovery, records, skippedFiles, cursors, true, stats);
+  return {
+    delta: {
+      mode: "replace_source",
+      harness: "claude",
+      records,
+      sourceSummary: summaryOf(discovery, skippedFiles),
+      cursors,
+      resetDedup: true,
+    },
+    stats,
+  };
 }
 
 /**
@@ -252,13 +255,11 @@ function claudeCandidateImproves(existing: UsageRecord, candidate: UsageRecord):
 }
 
 /**
- * Claude 转录字节级增量读取。未变化文件零正文读取；追加文件先校验游标前
- * 64B 指纹，再读取游标前至多 256KB 回看窗口重建对话链与块计时，与新增完整
- * 行一起交给与全量 reader 完全相同的解析体。后续块补齐（stop_reason / 更大
- * output / 耗时）按上述候选规则更新已入库记录。所有写库动作仍由
- * UsageStore.commitSnapshot 在最终快照事务中一次提交。
+ * Claude 转录字节级 Delta 读取：未变化文件零正文读取；新增文件只解析新文件；
+ * 追加文件先校验游标前 64B 指纹，再读取游标前至多 256KB 回看窗口重建对话链，
+ * 仅按本轮候选 ID 查询已有记录执行补齐判定。安全来源的单文件删改局部生效。
  */
-export async function readClaudeUsageIncremental(store: UsageStore): Promise<IncrementalUsageResult> {
+export async function readClaudeUsageDelta(store: UsageStore): Promise<IncrementalDeltaResult> {
   const source = claudeSource();
   let discovery: Discovery;
   try {
@@ -274,121 +275,185 @@ export async function readClaudeUsageIncremental(store: UsageStore): Promise<Inc
     await stat(source);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return {
-      usage: {
-        harness: "claude",
-        records: [],
-        scannedFiles: 0,
-        skippedFiles: 0,
-        source,
-        sourceAvailable: false,
-      },
-      transaction: { harness: "claude", resetCursors: true, resetDedup: true, cursors: [] },
-      stats,
-    };
+    return unavailableSourceDelta(store, "claude", source);
   }
 
   const previousStates = store.getSessionLogStates("claude");
   const currentPaths = new Set(discovery.files.map((file) => file.filePath));
   const previousByPath = new Map(previousStates.map((state) => [state.filePath, state]));
-  if (
-    previousStates.length === 0 ||
-    previousStates.some((state) => !currentPaths.has(state.filePath) || !validCursorShape(state)) ||
-    // 与 DSH/M3 相同的边界：没有逐文件 provenance 时，文件集变化必须全量
-    // 重算跨文件 first-wins 去重，不能拿历史账本决定可见记录。
-    discovery.files.some((file) => !previousByPath.has(file.filePath))
-  ) {
-    return fullImport(discovery, stats);
+  if (previousStates.length === 0 || previousStates.some((state) => !validCursorShape(state))) {
+    return fullImportDelta(discovery, stats);
   }
 
-  // 增量轮的记录底座来自已提交的归一化记录；游标通过后只叠加/更新。
-  const recordsById = new Map(store.readNormalizedRecords("claude").map((record) => [record.id, record]));
-  const seen = new Set<string>();
-  const cursors: UsageSessionLogState[] = [];
+  const deletedPaths = previousStates
+    .filter((state) => !currentPaths.has(state.filePath))
+    .map((state) => state.filePath);
+  if (deletedPaths.length > 0 && store.hasNullSourceFile("claude")) {
+    return fullImportDelta(discovery, stats);
+  }
+
+  const deleteSourceFiles = new Set<string>(deletedPaths);
+  const deletedCursorPaths = new Set<string>(deletedPaths);
+  const upserts: DeltaRecordEntry[] = [];
+  const changedCursors: UsageSessionLogState[] = [];
+  const newFileIds: Array<{ filePath: string; recordIds: string[] }> = [];
   let skippedFiles = 0;
 
-  try {
-    for (const file of discovery.files) {
-      const previous = previousByPath.get(file.filePath)!;
-      if (file.size === previous.fileSize && file.mtimeMs === previous.mtimeMs) {
-        stats.unchangedFiles += 1;
-        cursors.push(previous);
-        continue;
-      }
+  for (const file of discovery.files) {
+    const previous = previousByPath.get(file.filePath);
+    if (previous === undefined) {
+      // 新增会话文件：只解析新文件，不触发全源重建。
       try {
-        // 同尺寸元数据变化可能意味着任意位置重写；截断同样无法续读。两者
-        // 都明确回退来源级重建（正常 Claude writer 按 append-only 追加写入）。
-        if (file.size === previous.fileSize || file.size < previous.cursorOffset) {
-          throw new RebuildRequired();
+        const imported = await importWholeFile(file, stats);
+        newFileIds.push({
+          filePath: file.filePath,
+          recordIds: imported.records.map((record) => record.id),
+        });
+        for (const record of imported.records) {
+          upserts.push({
+            record: canonicalRecord(record),
+            sourceFile: file.filePath,
+            overwrite: "if_missing",
+          });
         }
-        const cursorState = decodeCursorState(previous.parserStateJson);
-        if (!cursorState) throw new RebuildRequired();
+        changedCursors.push(imported.cursor);
+      } catch {
+        skippedFiles += 1;
+      }
+      continue;
+    }
+    if (file.size === previous.fileSize && file.mtimeMs === previous.mtimeMs) {
+      stats.unchangedFiles += 1;
+      continue;
+    }
 
-        const lookbackStart = Math.max(0, previous.cursorOffset - CLAUDE_LOOKBACK_BYTES);
-        let lookback: Buffer = Buffer.alloc(0);
-        if (previous.cursorOffset > 0) {
-          lookback = await readRange(file.filePath, lookbackStart, previous.cursorOffset);
+    const rewrite = file.size <= previous.fileSize || file.size < previous.cursorOffset;
+    if (rewrite && store.hasNullSourceFile("claude")) {
+      return fullImportDelta(discovery, stats);
+    }
+    if (rewrite) {
+      try {
+        const imported = await importWholeFile(file, stats);
+        // 读取/解析成功后才允许删除旧记录；重写文件以 if_missing 重插，
+        // 避免覆写归属其他文件的 winner。
+        deleteSourceFiles.add(file.filePath);
+        for (const record of imported.records) {
+          upserts.push({
+            record: canonicalRecord(record),
+            sourceFile: file.filePath,
+            overwrite: "if_missing",
+          });
+        }
+        changedCursors.push(imported.cursor);
+      } catch {
+        skippedFiles += 1;
+      }
+      continue;
+    }
+
+    try {
+      const cursorState = decodeCursorState(previous.parserStateJson);
+      if (!cursorState) throw new RebuildRequired();
+
+      const lookbackStart = Math.max(0, previous.cursorOffset - CLAUDE_LOOKBACK_BYTES);
+      let lookback: Buffer = Buffer.alloc(0);
+      if (previous.cursorOffset > 0) {
+        lookback = await readRange(file.filePath, lookbackStart, previous.cursorOffset);
         stats.verificationBytesRead += lookback.length;
         stats.lookbackBytesRead = (stats.lookbackBytesRead ?? 0) + lookback.length;
-          if (
-            previous.tailFingerprint === null ||
-            fingerprintAt(lookback, lookback.length) !== previous.tailFingerprint
-          ) {
-            throw new RebuildRequired();
-          }
+        if (
+          previous.tailFingerprint === null ||
+          fingerprintAt(lookback, lookback.length) !== previous.tailFingerprint
+        ) {
+          throw new RebuildRequired();
         }
+      }
 
-        const delta = await readRange(file.filePath, previous.cursorOffset, file.size);
-        stats.bodyBytesRead += delta.length;
-        stats.incrementalFilesRead += 1;
-        const advanced = lastCompleteLineEnd(delta);
-        const nextOffset = previous.cursorOffset + advanced;
+      const delta = await readRange(file.filePath, previous.cursorOffset, file.size);
+      stats.bodyBytesRead += delta.length;
+      stats.incrementalFilesRead += 1;
+      const advanced = lastCompleteLineEnd(delta);
+      const nextOffset = previous.cursorOffset + advanced;
 
       // 回看窗口从第一个完整 LF 行对齐：窗口起点不是文件头时首行必是被截断
       // 的半行，跳过它；否则整段都是完整行，直接使用。
-      const windowStart =
-        lookbackStart === 0 ? 0 : lookback.indexOf(0x0a) + 1;
+      const windowStart = lookbackStart === 0 ? 0 : lookback.indexOf(0x0a) + 1;
       const window =
         lookback.subarray(windowStart).toString("utf8") +
         delta.subarray(0, advanced).toString("utf8");
-        const parsed = parseClaudeTranscriptIncremental(window, parseContextOf(file), {
-          sessionProject: cursorState.sessionProject ?? undefined,
-        });
-        for (const record of parsed.records) {
-          const candidate = canonicalRecord(record);
-          const existing = recordsById.get(candidate.id);
-          if (existing) {
-            if (claudeCandidateImproves(existing, candidate)) {
-              recordsById.set(candidate.id, candidate);
-            }
-            continue;
-          }
-          if (seen.has(candidate.id)) continue;
-          seen.add(candidate.id);
-          recordsById.set(candidate.id, candidate);
-        }
+      const parsed = parseClaudeTranscriptIncremental(window, parseContextOf(file), {
+        sessionProject: cursorState.sessionProject ?? undefined,
+      });
 
-        const basis = Buffer.concat([lookback, delta.subarray(0, advanced)]);
-        cursors.push(
-          sessionLogState(
-            "claude",
-            file,
-            nextOffset,
-            JSON.stringify({ sessionProject: parsed.sessionProject } satisfies ClaudeCursorState),
-            advanced > 0 ? fingerprintAt(basis, basis.length) : previous.tailFingerprint,
-          ),
-        );
-      } catch (error) {
-        if (error instanceof RebuildRequired) throw error;
-        // 读取失败保留已提交进度：不推进该文件游标，也不删除其已有记录。
-        skippedFiles += 1;
-        cursors.push(previous);
+      // 只按本轮候选 ID 查询已有记录，避免加载全部 Claude 历史。
+      const candidates = parsed.records.map((record) => canonicalRecord(record));
+      const existingById = store.readNormalizedRecordsByIds(
+        "claude",
+        candidates.map((candidate) => candidate.id),
+      );
+      for (const candidate of candidates) {
+        const existing = existingById.get(candidate.id);
+        if (existing !== undefined && !claudeCandidateImproves(existing, candidate)) continue;
+        upserts.push({ record: candidate, sourceFile: file.filePath, overwrite: "always" });
       }
+
+      const basis = Buffer.concat([lookback, delta.subarray(0, advanced)]);
+      changedCursors.push(
+        sessionLogState(
+          "claude",
+          file,
+          nextOffset,
+          JSON.stringify({ sessionProject: parsed.sessionProject } satisfies ClaudeCursorState),
+          advanced > 0 ? fingerprintAt(basis, basis.length) : previous.tailFingerprint,
+        ),
+      );
+    } catch (error) {
+      if (error instanceof RebuildRequired) return fullImportDelta(discovery, stats);
+      // 读取失败保留已提交进度：不推进该文件游标，也不删除其已有记录。
+      skippedFiles += 1;
     }
-  } catch (error) {
-    if (!(error instanceof RebuildRequired)) throw error;
-    return fullImport(discovery, stats);
   }
 
-  return result(discovery, Array.from(recordsById.values()), skippedFiles, cursors, false, stats);
+  if (
+    newFilesRequireRebuild(
+      store,
+      "claude",
+      previousStates.map((state) => state.filePath),
+      newFileIds,
+    )
+  ) {
+    return fullImportDelta(discovery, stats);
+  }
+
+  if (upserts.length === 0 && deleteSourceFiles.size === 0 && changedCursors.length === 0) {
+    return {
+      delta: {
+        mode: "unchanged",
+        harness: "claude",
+        sourceSummary: summaryOf(discovery, skippedFiles),
+      },
+      stats,
+    };
+  }
+
+  return {
+    delta: {
+      mode: "incremental",
+      harness: "claude",
+      upserts,
+      deleteSourceFiles: Array.from(deleteSourceFiles),
+      deleteRecordIds: [],
+      sourceSummary: summaryOf(discovery, skippedFiles),
+      changedCursors,
+      deletedCursorPaths: Array.from(deletedCursorPaths),
+    },
+    stats,
+  };
+}
+
+/** 兼容旧导出：轻量物化为完整记录集 + 等价游标事务。 */
+export async function readClaudeUsageIncremental(
+  store: UsageStore,
+): Promise<IncrementalUsageResult> {
+  return materializeIncrementalResult(store, await readClaudeUsageDelta(store));
 }

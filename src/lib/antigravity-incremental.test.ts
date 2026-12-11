@@ -144,7 +144,8 @@ describe("Antigravity 增量导入", () => {
     await mkdir(logsB, { recursive: true });
     await writeFile(path.join(logsB, "transcript.jsonl"), transcriptLine(2) + "\n");
     const grown = await sync();
-    expect(grown.stats.rebuilds).toBe(1);
+    // 新增会话目录只解析新文件（不再全源重建）。
+    expect(grown.stats.rebuilds).toBe(0);
     expect(grown.usage.records).toHaveLength(2);
 
     await rm(path.join(root, "brain", "conv-b"), { recursive: true, force: true });

@@ -5,6 +5,12 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageRecord, UsageResponse, UsageSource } from "@/lib/usage";
 import { UsageStore } from "@/lib/usage-store";
+import {
+  emptyIncrementalStats,
+  materializeIncrementalResult,
+  newFilesRequireRebuild,
+  type HarnessSyncDelta,
+} from "@/lib/incremental-core";
 
 const temporaryDirectories: string[] = [];
 const stores: UsageStore[] = [];
@@ -156,7 +162,7 @@ describe("UsageStore", () => {
       db
         .prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_usage_records_%'")
         .get() as { count: number },
-    ).toEqual({ count: 5 });
+    ).toEqual({ count: 6 });
     db.close();
   });
 
@@ -413,7 +419,7 @@ describe("UsageStore", () => {
     expect(migrated.getSnapshotJson()).toBe(lastSuccess);
     expect(migrated.readNormalizedRecords()).toEqual(usage().records);
     const verify = new DatabaseSync(databasePath, { readOnly: true });
-    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(
       verify.prepare("SELECT name FROM sqlite_master WHERE name = 'idx_usage_dedup_record_row_id'").get(),
     ).toEqual({ name: "idx_usage_dedup_record_row_id" });
@@ -426,6 +432,7 @@ describe("UsageStore", () => {
       { version: 4 },
       { version: 5 },
       { version: 6 },
+      { version: 7 },
     ]);
     verify.close();
   });
@@ -451,7 +458,7 @@ describe("UsageStore", () => {
 
     const migrated = openStore(databasePath);
     const verify = new DatabaseSync(databasePath, { readOnly: true });
-    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(
       verify.prepare("SELECT name FROM pragma_table_info('usage_records') WHERE name = 'first_token_ms'").get(),
     ).toEqual({ name: "first_token_ms" });
@@ -484,14 +491,14 @@ describe("UsageStore", () => {
 
     const migrated = openStore(databasePath);
     const verify = new DatabaseSync(databasePath, { readOnly: true });
-    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     // kcode 解析的第三方 provider 归属变更需要重读 wire 文件；claude 不受影响。
     expect(
       verify.prepare("SELECT harness FROM session_log_sync ORDER BY harness").all(),
     ).toEqual([]);
     expect(
       verify.prepare("SELECT version FROM usage_schema_migrations ORDER BY version").all(),
-    ).toEqual([{ version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }]);
+    ).toEqual([{ version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }]);
     verify.close();
     migrated.close();
   });
@@ -1049,6 +1056,470 @@ describe("UsageStore", () => {
     expect(after.updated_at).toBe(150);
     expect(writesAfter.n).toBe(1);
   });
+  it("schema v6 升级 v7 只加 source_file 与索引，不清空游标与记录", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const first = openStore(databasePath);
+    first.markSyncStarted(100);
+    first.commitSnapshot(usage(), 150, [
+      {
+        harness: "claude",
+        resetCursors: false,
+        resetDedup: false,
+        cursors: [{
+          harness: "claude",
+          filePath: "/tmp/claude/a.jsonl",
+          fileSize: 10,
+          mtimeMs: 100,
+          cursorOffset: 10,
+          parserStateJson: null,
+          tailFingerprint: "fp",
+          lastError: null,
+          updatedAt: 0,
+        }],
+      },
+    ]);
+    first.close();
+
+    // 降级为 v6 形态：去掉 v7 列/索引/迁移记录。
+    const downgrade = new DatabaseSync(databasePath);
+    downgrade.exec(`
+      DROP INDEX idx_usage_records_harness_source_file;
+      ALTER TABLE usage_records DROP COLUMN source_file;
+      DELETE FROM usage_schema_migrations WHERE version = 7;
+      PRAGMA user_version = 6;
+    `);
+    downgrade.close();
+
+    const migrated = openStore(databasePath);
+    const verify = new DatabaseSync(databasePath, { readOnly: true });
+    expect(verify.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
+    expect(
+      verify.prepare("SELECT name FROM pragma_table_info('usage_records') WHERE name = 'source_file'").get(),
+    ).toEqual({ name: "source_file" });
+    expect(
+      verify.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_records_harness_source_file'",
+      ).get(),
+    ).toEqual({ name: "idx_usage_records_harness_source_file" });
+    expect(verify.prepare("SELECT COUNT(*) AS n FROM session_log_sync").get()).toEqual({ n: 1 });
+    expect(verify.prepare("SELECT record_id, source_file FROM usage_records").all()).toEqual([
+      { record_id: "claude:message-1", source_file: null },
+    ]);
+    verify.close();
+
+    // 升级后 commitDeltas 写入 source_file，历史行保持不变。
+    migrated.commitDeltas([
+      {
+        mode: "incremental",
+        harness: "claude",
+        upserts: [{
+          record: record({ id: "claude:message-2" }),
+          sourceFile: "/tmp/claude/b.jsonl",
+          overwrite: "always",
+        }],
+        deleteSourceFiles: [],
+        deleteRecordIds: [],
+        sourceSummary: { scannedFiles: 2, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+        changedCursors: [],
+        deletedCursorPaths: [],
+      },
+    ], 200);
+    const after = new DatabaseSync(databasePath, { readOnly: true });
+    expect(
+      after.prepare("SELECT record_id, source_file FROM usage_records ORDER BY record_id").all(),
+    ).toEqual([
+      { record_id: "claude:message-1", source_file: null },
+      { record_id: "claude:message-2", source_file: "/tmp/claude/b.jsonl" },
+    ]);
+    after.close();
+    migrated.close();
+  });
+
+  it("commitDeltas：unchanged 不递增 revision，只更新 syncedAt", () => {
+    const store = openStore();
+    const delta: HarnessSyncDelta = {
+      mode: "replace_source",
+      harness: "claude",
+      records: [{ record: record(), sourceFile: "/tmp/claude/a.jsonl" }],
+      sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+      cursors: [],
+      resetDedup: true,
+    };
+    const first = store.commitDeltas([delta], 100, 100);
+    expect(first).toMatchObject({ revision: 1, changed: true, recordCount: 1 });
+
+    const unchanged: HarnessSyncDelta = {
+      mode: "unchanged",
+      harness: "claude",
+      sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+    };
+    const second = store.commitDeltas([unchanged], 200, 200);
+    expect(second).toMatchObject({ revision: 1, changed: false, recordCount: 1, syncedAt: 200 });
+    expect(store.getStatus()).toMatchObject({ phase: "ready", revision: 1, syncedAt: 200 });
+  });
+
+  it("commitDeltas：首次空库即使全 unchanged 也正确初始化快照", () => {
+    const store = openStore();
+    const result = store.commitDeltas([
+      {
+        mode: "unchanged",
+        harness: "claude",
+        sourceSummary: { scannedFiles: 0, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: false },
+      },
+    ], 100, 100);
+    expect(result).toMatchObject({ revision: 1, changed: true, recordCount: 0 });
+    expect(store.getStatus()).toMatchObject({ phase: "ready", revision: 1, hasSnapshot: true });
+    expect(store.getSourceRows().get("claude")).toMatchObject({
+      recordCount: 0,
+      sourceAvailable: false,
+    });
+  });
+
+  it("commitDeltas：incremental 只触碰目标 harness，if_missing/always 语义正确", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const store = openStore(databasePath);
+    const claudeA = record({ id: "claude:a" });
+    const devinD = record({ id: "devin:d", harness: "devin", requestId: "d", sessionId: "s" });
+    store.commitDeltas([
+      {
+        mode: "replace_source",
+        harness: "claude",
+        records: [{ record: claudeA, sourceFile: "/tmp/claude/a.jsonl" }],
+        sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+        cursors: [],
+        resetDedup: true,
+      },
+      {
+        mode: "replace_source",
+        harness: "devin",
+        records: [{ record: devinD, sourceFile: "/tmp/devin/sessions.db" }],
+        sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/devin", sourceAvailable: true },
+        cursors: [],
+        resetDedup: true,
+      },
+    ], 100);
+
+    const before = new DatabaseSync(databasePath, { readOnly: true });
+    const devinRowBefore = before
+      .prepare("SELECT id, record_id FROM usage_records WHERE harness = 'devin'")
+      .get();
+    before.close();
+
+    const updatedA = { ...claudeA, outputTokens: 99, totalTokens: 116 };
+    const result = store.commitDeltas([
+      {
+        mode: "incremental",
+        harness: "claude",
+        upserts: [
+          { record: claudeA, sourceFile: "/tmp/claude/a.jsonl", overwrite: "if_missing" },
+          { record: updatedA, sourceFile: "/tmp/claude/a.jsonl", overwrite: "always" },
+        ],
+        deleteSourceFiles: [],
+        deleteRecordIds: [],
+        sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+        changedCursors: [],
+        deletedCursorPaths: [],
+      },
+    ], 200);
+    expect(result.changed).toBe(true);
+    const records = store.readNormalizedRecords("claude");
+    expect(records).toHaveLength(1);
+    expect(records[0]?.outputTokens).toBe(99);
+    const after = new DatabaseSync(databasePath, { readOnly: true });
+    expect(
+      after.prepare("SELECT id, record_id FROM usage_records WHERE harness = 'devin'").get(),
+    ).toEqual(devinRowBefore);
+    after.close();
+  });
+
+  it("commitDeltas：同批同 ID 两条 if_missing 保留首条（first-wins）", () => {
+    const store = openStore();
+    store.commitDeltas([
+      {
+        mode: "incremental",
+        harness: "claude",
+        upserts: [
+          {
+            record: record({ id: "claude:dup", outputTokens: 100, totalTokens: 117 }),
+            sourceFile: "/f1",
+            overwrite: "if_missing",
+          },
+          {
+            record: record({ id: "claude:dup", outputTokens: 999, totalTokens: 1016 }),
+            sourceFile: "/f2",
+            overwrite: "if_missing",
+          },
+        ],
+        deleteSourceFiles: [],
+        deleteRecordIds: [],
+        sourceSummary: { scannedFiles: 2, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+        changedCursors: [],
+        deletedCursorPaths: [],
+      },
+    ], 100);
+    expect(store.readNormalizedRecords("claude")[0]?.outputTokens).toBe(100);
+  });
+
+  it("commitDeltas：同轮 A/B 双 always 时保留 A 的同文件更新", () => {
+    const store = openStore();
+    const summary = { scannedFiles: 2, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true };
+    store.commitDeltas([
+      {
+        mode: "replace_source",
+        harness: "claude",
+        records: [{
+          record: record({ id: "claude:shared", outputTokens: 100 }),
+          sourceFile: "/a.jsonl",
+        }],
+        sourceSummary: summary,
+        cursors: [],
+        resetDedup: true,
+      },
+    ], 100);
+    store.commitDeltas([
+      {
+        mode: "incremental",
+        harness: "claude",
+        upserts: [
+          {
+            record: record({ id: "claude:shared", outputTokens: 120 }),
+            sourceFile: "/a.jsonl",
+            overwrite: "always",
+          },
+          {
+            record: record({ id: "claude:shared", outputTokens: 250 }),
+            sourceFile: "/b.jsonl",
+            overwrite: "always",
+          },
+        ],
+        deleteSourceFiles: [],
+        deleteRecordIds: [],
+        sourceSummary: summary,
+        changedCursors: [],
+        deletedCursorPaths: [],
+      },
+    ], 200);
+    // A 是 winner 且同文件更新合法；B 的跨文件 always 不得顶掉 A 后又被跳过。
+    expect(store.readNormalizedRecords("claude")[0]?.outputTokens).toBe(120);
+  });
+
+  it("commitDeltas：source_file 为 NULL 时同轮 A/B 双 always 仍保留先序 A", () => {
+    const store = openStore();
+    // 旧 commitSnapshot 路径写入的行 source_file 为 NULL（v6 升级形态）。
+    store.markSyncStarted(100);
+    store.commitSnapshot(usage(), 150);
+    const summary = { scannedFiles: 2, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true };
+    store.commitDeltas([
+      {
+        mode: "incremental",
+        harness: "claude",
+        upserts: [
+          {
+            record: record({ id: "claude:message-1", outputTokens: 120 }),
+            sourceFile: "/a.jsonl",
+            overwrite: "always",
+          },
+          {
+            record: record({ id: "claude:message-1", outputTokens: 250 }),
+            sourceFile: "/b.jsonl",
+            overwrite: "always",
+          },
+        ],
+        deleteSourceFiles: [],
+        deleteRecordIds: [],
+        sourceSummary: summary,
+        changedCursors: [],
+        deletedCursorPaths: [],
+      },
+    ], 200);
+    expect(store.readNormalizedRecords("claude")[0]?.outputTokens).toBe(120);
+    expect(
+      store.readRecordSourcesByIds("claude", ["claude:message-1"]).get("claude:message-1"),
+    ).toBe("/a.jsonl");
+  });
+
+  it("commitDeltas：同轮 A 重写 if_missing + B 追加 always 时保留 A", () => {
+    const store = openStore();
+    const summary = { scannedFiles: 2, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true };
+    store.commitDeltas([
+      {
+        mode: "replace_source",
+        harness: "claude",
+        records: [{
+          record: record({ id: "claude:shared", outputTokens: 100 }),
+          sourceFile: "/a.jsonl",
+        }],
+        sourceSummary: summary,
+        cursors: [],
+        resetDedup: true,
+      },
+    ], 100);
+    store.commitDeltas([
+      {
+        mode: "incremental",
+        harness: "claude",
+        upserts: [
+          {
+            record: record({ id: "claude:shared", outputTokens: 120 }),
+            sourceFile: "/a.jsonl",
+            overwrite: "if_missing",
+          },
+          {
+            record: record({ id: "claude:shared", outputTokens: 250 }),
+            sourceFile: "/b.jsonl",
+            overwrite: "always",
+          },
+        ],
+        deleteSourceFiles: ["/a.jsonl"],
+        deleteRecordIds: [],
+        sourceSummary: summary,
+        changedCursors: [],
+        deletedCursorPaths: [],
+      },
+    ], 200);
+    expect(store.readNormalizedRecords("claude")[0]?.outputTokens).toBe(120);
+  });
+
+  it("commitDeltas：replace_source resetDedup=false 不清历史 dedup 键", () => {
+    const store = openStore();
+    const summary = { scannedFiles: 1, skippedFiles: 0, source: "/tmp/zcode", sourceAvailable: true };
+    store.commitDeltas([
+      {
+        mode: "replace_source",
+        harness: "zcode",
+        records: [{ record: record({ id: "zcode:old", harness: "zcode" }), sourceFile: "/db" }],
+        sourceSummary: summary,
+        cursors: [],
+        resetDedup: true,
+      },
+    ], 100);
+    store.commitDeltas([
+      {
+        mode: "replace_source",
+        harness: "zcode",
+        records: [{ record: record({ id: "zcode:new", harness: "zcode" }), sourceFile: "/db" }],
+        sourceSummary: summary,
+        cursors: [],
+        resetDedup: false,
+      },
+    ], 200);
+    expect(store.getDedupKeys("zcode").sort()).toEqual(["zcode:new", "zcode:old"]);
+    expect(store.readNormalizedRecords("zcode").map((item) => item.id)).toEqual(["zcode:new"]);
+  });
+
+  it("materializeIncrementalResult：unchanged 保留 changedCursors", () => {
+    const store = openStore();
+    const result = materializeIncrementalResult(store, {
+      delta: {
+        mode: "unchanged",
+        harness: "devin",
+        sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/devin", sourceAvailable: true },
+        changedCursors: [{
+          harness: "devin",
+          filePath: "/tmp/devin/sessions.db",
+          fileSize: 10,
+          mtimeMs: 200,
+          cursorOffset: 10,
+          parserStateJson: null,
+          tailFingerprint: "new-fingerprint",
+          lastError: null,
+          updatedAt: 0,
+        }],
+      },
+      stats: emptyIncrementalStats(),
+    });
+    expect(
+      result.transaction.cursors.find((cursor) => cursor.filePath === "/tmp/devin/sessions.db")
+        ?.tailFingerprint,
+    ).toBe("new-fingerprint");
+  });
+
+  it("newFilesRequireRebuild：按 localeCompare 判断大小写路径顺序", () => {
+    const store = openStore();
+    store.commitDeltas([
+      {
+        mode: "replace_source",
+        harness: "claude",
+        records: [{ record: record({ id: "claude:shared" }), sourceFile: "/x/Beta.jsonl" }],
+        sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+        cursors: [],
+        resetDedup: true,
+      },
+    ], 100);
+    expect(
+      newFilesRequireRebuild(
+        store,
+        "claude",
+        ["/x/Beta.jsonl"],
+        [{ filePath: "/x/alpha.jsonl", recordIds: ["claude:shared"] }],
+      ),
+    ).toBe(true);
+  });
+
+  it("commitDeltas：deleteSourceFiles 重写与 replace_source 都保留历史成本", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const store = openStore(databasePath);
+    const pricingEntry = {
+      modelId: "delta-cost-model",
+      displayName: "Delta Cost",
+      inputCostPerMillion: "1",
+      outputCostPerMillion: "0",
+      cacheReadCostPerMillion: "0",
+      cacheCreationCostPerMillion: "0",
+    };
+    store.updateModelPricingBatch([pricingEntry]);
+    const costRecord = record({
+      id: "claude:cost",
+      model: "delta-cost-model",
+      inputTokens: 1000,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalTokens: 1000,
+    });
+    const sourceFile = "/tmp/claude/cost.jsonl";
+    store.commitDeltas([
+      {
+        mode: "replace_source",
+        harness: "claude",
+        records: [{ record: costRecord, sourceFile }],
+        sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+        cursors: [],
+        resetDedup: true,
+      },
+    ], 100);
+    expect(readStoredCost(databasePath, "claude:cost")).toBeCloseTo(0.001, 12);
+
+    store.updateModelPricingBatch([{ ...pricingEntry, inputCostPerMillion: "99" }]);
+
+    // 单文件重写：先按 source_file 删除，再以 always 写回同一内容。
+    store.commitDeltas([
+      {
+        mode: "incremental",
+        harness: "claude",
+        upserts: [{ record: costRecord, sourceFile, overwrite: "always" }],
+        deleteSourceFiles: [sourceFile],
+        deleteRecordIds: [],
+        sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+        changedCursors: [],
+        deletedCursorPaths: [],
+      },
+    ], 200);
+    expect(readStoredCost(databasePath, "claude:cost")).toBeCloseTo(0.001, 12);
+
+    // replace_source 重建同样保留历史成本。
+    store.commitDeltas([
+      {
+        mode: "replace_source",
+        harness: "claude",
+        records: [{ record: costRecord, sourceFile }],
+        sourceSummary: { scannedFiles: 1, skippedFiles: 0, source: "/tmp/claude", sourceAvailable: true },
+        cursors: [],
+        resetDedup: true,
+      },
+    ], 300);
+    expect(readStoredCost(databasePath, "claude:cost")).toBeCloseTo(0.001, 12);
+  });
 });
 
 function backfillPrototype(): {
@@ -1104,4 +1575,16 @@ function hookNextBeginImmediate(onBegin: () => void): {
       return originalExec.call(this, sql);
     });
   return { hit: () => hit, restore: () => spy.mockRestore() };
+}
+
+function readStoredCost(databasePath: string, recordId: string): number | null {
+  const db = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const row = db
+      .prepare("SELECT input_cost_usd FROM usage_records WHERE record_id = ?")
+      .get(recordId) as { input_cost_usd: number | null } | undefined;
+    return row?.input_cost_usd ?? null;
+  } finally {
+    db.close();
+  }
 }

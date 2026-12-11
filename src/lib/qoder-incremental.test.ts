@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IncrementalUsageResult } from "@/lib/incremental-core";
 import { readQoderUsage } from "@/lib/qoder";
-import { readQoderUsageIncremental } from "@/lib/qoder-incremental";
+import { readQoderUsageDelta, readQoderUsageIncremental } from "@/lib/qoder-incremental";
 import { encryptQoderStateSegment } from "@/lib/qoder-state";
 import type { UsageResponse } from "@/lib/usage";
 import { UsageStore } from "@/lib/usage-store";
@@ -656,5 +656,68 @@ describe("Qoder state.json 加密聚合增量", () => {
     expect(first.stats.rebuilds).toBe(1);
     // 与全量 reader 口径一致
     expect((await readQoderUsage()).skippedFiles).toBe(1);
+  });
+
+  it("仅删除 state.json：局部删除补差记录，不触发全源重建", async () => {
+    const workspace = path.join(root, "wk_dir");
+    const directory = path.join(process.env.QODER_DATA_DIR!, "p1");
+    await mkdir(path.join(directory, "session-a"), { recursive: true });
+    await writeFile(
+      path.join(directory, "session-a.jsonl"),
+      jsonl(plainLine(BASE_MS, workspace)),
+    );
+    const statePath = await writeStateFile(
+      "session-a",
+      statePayload({ input: 1000, output: 200 }),
+      workspace,
+    );
+    const first = await sync();
+    expect(first.usage.records.map((record) => record.id)).toContain(
+      "qoder:state:session-a",
+    );
+
+    await rm(statePath);
+    // 走生产 Delta 路径验证精确删除（旧 commitSnapshot 兼容层不清历史 dedup）。
+    const delta = await readQoderUsageDelta(store);
+    expect(delta.delta.mode).toBe("incremental");
+    expect(
+      delta.delta.mode === "incremental" && delta.delta.deleteRecordIds,
+    ).toContain("qoder:state:session-a");
+    store.commitDeltas([delta.delta], now);
+    // JSONL 只有无 usage 的 cwd 行：删除补差后该会话不再有记录。
+    expect(store.readNormalizedRecords("qoder")).toHaveLength(0);
+    expect(store.getDedupKeys("qoder")).toEqual([]);
+  });
+
+  it("JSONL 追加但 state.json 元数据未变：仍重算该会话补差记录", async () => {
+    const workspace = path.join(root, "wk_dir");
+    const directory = path.join(process.env.QODER_DATA_DIR!, "p1");
+    await mkdir(path.join(directory, "session-a"), { recursive: true });
+    const jsonlPath = path.join(directory, "session-a.jsonl");
+    await writeFile(jsonlPath, jsonl(plainLine(BASE_MS, workspace)));
+    const statePath = await writeStateFile(
+      "session-a",
+      statePayload({ input: 100, output: 0 }),
+      workspace,
+    );
+    const before = await stat(statePath);
+
+    const cold = await readQoderUsageDelta(store);
+    store.commitDeltas([cold.delta], now);
+    expect(
+      store.readNormalizedRecords("qoder").find((record) => record.id === "qoder:state:session-a"),
+    ).toMatchObject({ inputTokens: 100 });
+
+    // JSONL 追加一行（无 usage，但新增 cwd/session 线索）；state.json 总量
+    // 100→200 且尺寸不变，并用 utimes 复原 mtime，模拟同 tick 覆写。
+    await appendFile(jsonlPath, plainLine(BASE_MS + 1000, workspace) + "\n");
+    await writeStateFile("session-a", statePayload({ input: 200, output: 0 }), workspace);
+    await utimes(statePath, new Date(before.mtimeMs), new Date(before.mtimeMs));
+
+    const delta = await readQoderUsageDelta(store);
+    store.commitDeltas([delta.delta], now);
+    expect(
+      store.readNormalizedRecords("qoder").find((record) => record.id === "qoder:state:session-a"),
+    ).toMatchObject({ inputTokens: 200 });
   });
 });
