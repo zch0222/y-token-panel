@@ -24,6 +24,7 @@ import {
   findAllUsageRecords,
   findUsageRecord,
   mapRecordRow,
+  queryFacets,
   type RecordRow,
 } from "@/lib/usage-query";
 import {
@@ -38,6 +39,7 @@ import {
   type UsageStatsView,
   type UsageSyncPhase,
   type UsageSyncStatus,
+  type UsageFacets,
   type UsageView,
 } from "@/lib/usage";
 import {
@@ -272,8 +274,11 @@ function validateCursorForStorage(cursor: UsageSessionLogState): void {
  * 已提交快照，因此失败或进行中的同步不会破坏最后成功数据。
  */
 export class UsageStore {
+  private static readonly MAX_FACETS_CACHE_ENTRIES = 64;
   private readonly db: DatabaseSync;
   private readonly cloudSecretProvider: () => string | null;
+  private facetsCacheVersion: string | null = null;
+  private readonly facetsCache = new Map<string, UsageFacets>();
   readonly cloudSync: CloudSyncRepository;
   readonly databasePath: string;
 
@@ -2608,9 +2613,40 @@ export class UsageStore {
   queryView(filters: UsageQueryFilters, now = new Date()): UsageView {
     return this.readTransaction(() => {
       const sources = this.sourceList();
+      const status = this.getStatus();
+      // facets 只随快照 revision/记录数变化；同一 revision 内按
+      // (harness, provider) 复用，提交后下一轮读取新 revision 立刻失效。
+      const versionKey = `${status.revision}:${status.recordCount}`;
+      if (this.facetsCacheVersion !== versionKey) {
+        this.facetsCache.clear();
+        this.facetsCacheVersion = versionKey;
+      }
+      const resolveFacets = (current: UsageQueryFilters): UsageFacets => {
+        const cacheKey = `${current.harness}\u0000${current.provider}`;
+        const cached = this.facetsCache.get(cacheKey);
+        if (cached !== undefined) {
+          return {
+            projects: [...cached.projects],
+            providers: [...cached.providers],
+            models: [...cached.models],
+          };
+        }
+        const facets = queryFacets(this.db, current);
+        if (this.facetsCache.size >= UsageStore.MAX_FACETS_CACHE_ENTRIES) {
+          const oldest = this.facetsCache.keys().next().value;
+          if (oldest !== undefined) this.facetsCache.delete(oldest);
+        }
+        this.facetsCache.set(cacheKey, facets);
+        return {
+          projects: [...facets.projects],
+          providers: [...facets.providers],
+          models: [...facets.models],
+        };
+      };
       return buildUsageView(this.db, filters, now, {
-        status: this.getStatus(),
+        status,
         sources,
+        resolveFacets,
       });
     });
   }
@@ -2666,6 +2702,7 @@ export class UsageStore {
   }
 
   close(): void {
+    this.facetsCache.clear();
     this.db.close();
   }
 }

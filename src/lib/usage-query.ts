@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  collectFirstTokenMedians,
+  medianOfSorted,
+  PRECISE_FIRST_TOKEN_HARNESSES,
   type FirstTokenMedians,
 } from "@/lib/first-token";
 import {
@@ -230,48 +231,139 @@ const SUMMARY_SQL = `
 
 const EMPTY_SUMMARY = summarizeRecords([]);
 
+const GROUP_DIMENSIONS: Record<GroupDimension, string> = {
+  harness: "harness",
+  provider: "provider",
+  model: "model",
+  project: "project",
+};
+
+const GROUP_DIMENSION_KEYS = Object.keys(GROUP_DIMENSIONS) as GroupDimension[];
+
+interface MedianBuckets {
+  precise: number[];
+  estimated: number[];
+}
+
+function emptyMedianBuckets(): MedianBuckets {
+  return { precise: [], estimated: [] };
+}
+
+function pushMedian(
+  bucket: MedianBuckets,
+  harness: HarnessId,
+  value: number,
+): void {
+  (PRECISE_FIRST_TOKEN_HARNESSES.has(harness) ? bucket.precise : bucket.estimated).push(
+    value,
+  );
+}
+
+function mediansOf(bucket: MedianBuckets): FirstTokenMedians {
+  return {
+    firstTokenMedianMs: medianOfSorted(bucket.precise),
+    estFirstTokenMedianMs: medianOfSorted(bucket.estimated),
+  };
+}
+
+const EMPTY_FIRST_TOKEN: FirstTokenMedians = {
+  firstTokenMedianMs: null,
+  estFirstTokenMedianMs: null,
+};
+
+interface FirstTokenScan {
+  overall: FirstTokenMedians;
+  byDimension: Record<GroupDimension, Map<string, FirstTokenMedians>>;
+}
+
 /**
- * 按分组键取首 token 双口径中位数（毫秒）。首字时间长尾明显，用中位数而不是
- * 平均（cc-switch first_token_medians 同款）；SQLite 没有中位数函数，取出
- * first_token_ms 非空的成功行在 JS 里分桶统计。`groupColumn` 缺省时是整体一条。
+ * 单趟扫描首 token 双口径中位数：一次 SQL 按 first_token_ms 升序取出，同时
+ * 写入 overall 与 harness/provider/model/project 四个维度桶。SQL 已排序，所有
+ * 桶天然升序，直接用 medianOfSorted 计算，消除原 5 次全表查询与全部 sort。
  */
-function firstTokenMedians(
+function queryAllFirstTokenMedians(
   db: DatabaseSync,
   where: string,
   params: Array<string | number>,
-  groupColumn?: string,
-): Map<string, FirstTokenMedians> {
-  const keySql = groupColumn === undefined ? "''" : groupColumn;
+): FirstTokenScan {
   const rows = db
     .prepare(
-      `SELECT ${keySql} AS k, harness, first_token_ms
+      `SELECT harness, provider, model, project, first_token_ms
        FROM usage_records
        WHERE ${where} AND first_token_ms IS NOT NULL AND status = 'success'
        ORDER BY first_token_ms`,
     )
     .all(...params) as unknown as Array<{
-    k: string;
     harness: HarnessId;
+    provider: string;
+    model: string;
+    project: string;
     first_token_ms: number;
   }>;
-  const grouped = new Map<
-    string,
-    Array<{ firstTokenMs: number; harness: HarnessId; status: "success" }>
-  >();
+
+  const overall = emptyMedianBuckets();
+  const dimensionBuckets = {
+    harness: new Map<string, MedianBuckets>(),
+    provider: new Map<string, MedianBuckets>(),
+    model: new Map<string, MedianBuckets>(),
+    project: new Map<string, MedianBuckets>(),
+  } satisfies Record<GroupDimension, Map<string, MedianBuckets>>;
+
   for (const row of rows) {
-    const bucket = grouped.get(row.k) ?? [];
-    bucket.push({ firstTokenMs: row.first_token_ms, harness: row.harness, status: "success" });
-    grouped.set(row.k, bucket);
+    pushMedian(overall, row.harness, row.first_token_ms);
+    for (const dimension of GROUP_DIMENSION_KEYS) {
+      const key = row[GROUP_DIMENSIONS[dimension] as "harness" | "provider" | "model" | "project"];
+      let bucket = dimensionBuckets[dimension].get(key);
+      if (bucket === undefined) {
+        bucket = emptyMedianBuckets();
+        dimensionBuckets[dimension].set(key, bucket);
+      }
+      pushMedian(bucket, row.harness, row.first_token_ms);
+    }
   }
-  return new Map(
-    Array.from(grouped, ([key, bucket]) => [key, collectFirstTokenMedians(bucket)]),
-  );
+
+  return {
+    overall: mediansOf(overall),
+    byDimension: {
+      harness: new Map(
+        Array.from(dimensionBuckets.harness, ([key, bucket]) => [key, mediansOf(bucket)]),
+      ),
+      provider: new Map(
+        Array.from(dimensionBuckets.provider, ([key, bucket]) => [key, mediansOf(bucket)]),
+      ),
+      model: new Map(
+        Array.from(dimensionBuckets.model, ([key, bucket]) => [key, mediansOf(bucket)]),
+      ),
+      project: new Map(
+        Array.from(dimensionBuckets.project, ([key, bucket]) => [key, mediansOf(bucket)]),
+      ),
+    },
+  };
+}
+
+/** 单桶首 token 中位数（todaySummary 无法复用主 summary 时使用）。 */
+function querySingleFirstTokenMedians(
+  db: DatabaseSync,
+  where: string,
+  params: Array<string | number>,
+): FirstTokenMedians {
+  const rows = db
+    .prepare(
+      `SELECT harness, first_token_ms
+       FROM usage_records
+       WHERE ${where} AND first_token_ms IS NOT NULL AND status = 'success'
+       ORDER BY first_token_ms`,
+    )
+    .all(...params) as unknown as Array<{ harness: HarnessId; first_token_ms: number }>;
+  const buckets = emptyMedianBuckets();
+  for (const row of rows) pushMedian(buckets, row.harness, row.first_token_ms);
+  return mediansOf(buckets);
 }
 
 function summaryFromRow(
   row: SummaryRow,
   creditsByHarness: UsageSummary["creditsByHarness"],
-  firstToken: FirstTokenMedians = collectFirstTokenMedians([]),
+  firstToken: FirstTokenMedians = EMPTY_FIRST_TOKEN,
 ): UsageSummary {
   return {
     requests: row.requests,
@@ -308,73 +400,195 @@ function creditsByHarnessFromRows(
   });
 }
 
-function querySummary(db: DatabaseSync, where: string, params: Array<string | number>): UsageSummary {
-  const row = db
-    .prepare(`SELECT ${SUMMARY_SQL} FROM usage_records WHERE ${where}`)
-    .get(...params) as unknown as SummaryRow;
-  // creditsByHarness 与 hasCredit 与 JS 口径一致：只聚合 has_credit = 1 的来源。
-  const creditRows = db
-    .prepare(
-      `SELECT harness, COALESCE(SUM(credits), 0) AS credits
-       FROM usage_records WHERE ${where} AND has_credit = 1
-       GROUP BY harness`,
-    )
-    .all(...params) as unknown as Array<{ harness: HarnessId; credits: number }>;
-  const firstToken = firstTokenMedians(db, where, params).get("") ?? undefined;
-  return summaryFromRow(row, creditsByHarnessFromRows(creditRows), firstToken);
+const CREDITED_CREDITS_SQL =
+  "COALESCE(SUM(CASE WHEN has_credit = 1 THEN credits ELSE 0 END), 0) AS credited_credits";
+
+interface HarnessAggregateRow extends SummaryRow {
+  group_key: HarnessId;
+  credited_credits: number;
+  last_used: number;
 }
 
-const GROUP_DIMENSIONS: Record<GroupDimension, string> = {
-  harness: "harness",
-  provider: "provider",
-  model: "model",
-  project: "project",
-};
+interface DimensionAggregateRow extends SummaryRow {
+  group_key: string;
+  harness: HarnessId;
+  credited_credits: number;
+  last_used: number;
+}
 
-function queryGroups(
+function emptySummaryRow(): SummaryRow {
+  return {
+    requests: 0,
+    credits: 0,
+    has_credit: 0,
+    unbilled_credits: 0,
+    tokens: 0,
+    has_token_usage: 0,
+    cost_usd: 0,
+    has_cost: 0,
+    unpriced_requests: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_tokens: 0,
+    cacheable_input_tokens: 0,
+    successful: 0,
+    speed_output_tokens: 0,
+    speed_duration_ms: 0,
+  };
+}
+
+function addSummaryRow(target: SummaryRow, row: SummaryRow): void {
+  target.requests += row.requests;
+  target.credits += row.credits;
+  target.has_credit = Math.max(target.has_credit, row.has_credit);
+  target.unbilled_credits += row.unbilled_credits;
+  target.tokens += row.tokens;
+  target.has_token_usage = Math.max(target.has_token_usage, row.has_token_usage);
+  target.cost_usd += row.cost_usd;
+  target.has_cost = Math.max(target.has_cost, row.has_cost);
+  target.unpriced_requests += row.unpriced_requests;
+  target.input_tokens += row.input_tokens;
+  target.output_tokens += row.output_tokens;
+  target.cache_read_tokens += row.cache_read_tokens;
+  target.cacheable_input_tokens += row.cacheable_input_tokens;
+  target.successful += row.successful;
+  target.speed_output_tokens += row.speed_output_tokens;
+  target.speed_duration_ms += row.speed_duration_ms;
+}
+
+function queryHarnessAggregates(
   db: DatabaseSync,
   where: string,
   params: Array<string | number>,
-): UsageView["groups"] {
-  const result = {} as UsageView["groups"];
-  for (const dimension of Object.keys(GROUP_DIMENSIONS) as GroupDimension[]) {
-    const column = GROUP_DIMENSIONS[dimension];
-    const rows = db
-      .prepare(
-        `SELECT ${column} AS group_key, ${SUMMARY_SQL}, MAX(timestamp_ms) AS last_used
-         FROM usage_records WHERE ${where} GROUP BY ${column}`,
-      )
-      .all(...params) as unknown as Array<SummaryRow & { group_key: string; last_used: number }>;
-    // 组内 Credits 按 Harness 分列（模型/项目组可跨 Harness），与 summarizeRecords 一致。
-    const creditRows = db
-      .prepare(
-        `SELECT ${column} AS group_key, harness, COALESCE(SUM(credits), 0) AS credits
-         FROM usage_records WHERE ${where} AND has_credit = 1
-         GROUP BY ${column}, harness`,
-      )
-      .all(...params) as unknown as Array<{ group_key: string; harness: HarnessId; credits: number }>;
-    const creditTotals = new Map<string, Map<HarnessId, number>>();
-    for (const creditRow of creditRows) {
-      const group = creditTotals.get(creditRow.group_key) ?? new Map<HarnessId, number>();
-      group.set(creditRow.harness, creditRow.credits);
-      creditTotals.set(creditRow.group_key, group);
-    }
-    const firstTokenByKey = firstTokenMedians(db, where, params, column);
-    const stats: GroupStat[] = rows.map((row) => {
-      const totals = creditTotals.get(row.group_key);
-      const creditsByHarness = HARNESS_OPTIONS.flatMap((option) => {
-        const credits = totals?.get(option.id);
-        return credits === undefined ? [] : [{ harness: option.id, label: option.label, credits }];
-      });
-      return {
-        key: row.group_key,
-        ...summaryFromRow(row, creditsByHarness, firstTokenByKey.get(row.group_key)),
-        lastUsed: row.last_used,
-      };
-    });
-    result[dimension] = stats.sort((a, b) => b.requests - a.requests || b.tokens - a.tokens);
+): HarnessAggregateRow[] {
+  return db
+    .prepare(
+      `SELECT harness AS group_key, ${SUMMARY_SQL}, ${CREDITED_CREDITS_SQL},
+              MAX(timestamp_ms) AS last_used
+       FROM usage_records WHERE ${where} GROUP BY harness`,
+    )
+    .all(...params) as unknown as HarnessAggregateRow[];
+}
+
+function queryDimensionAggregates(
+  db: DatabaseSync,
+  where: string,
+  params: Array<string | number>,
+  column: string,
+): DimensionAggregateRow[] {
+  return db
+    .prepare(
+      `SELECT ${column} AS group_key, harness, ${SUMMARY_SQL}, ${CREDITED_CREDITS_SQL},
+              MAX(timestamp_ms) AS last_used
+       FROM usage_records WHERE ${where} GROUP BY ${column}, harness`,
+    )
+    .all(...params) as unknown as DimensionAggregateRow[];
+}
+
+/** 由 ≤13 条 harness 聚合行内存 rollup 出整体 summary（替代一条全表 SQL）。 */
+function summaryFromHarnessRows(
+  rows: HarnessAggregateRow[],
+  firstToken: FirstTokenMedians,
+): UsageSummary {
+  const totals = emptySummaryRow();
+  const creditTotals = new Map<HarnessId, number>();
+  for (const row of rows) {
+    addSummaryRow(totals, row);
+    if (row.has_credit === 1) creditTotals.set(row.group_key, row.credited_credits);
   }
-  return result;
+  return summaryFromRow(
+    totals,
+    creditsByHarnessFromRows(
+      Array.from(creditTotals, ([harness, credits]) => ({ harness, credits })),
+    ),
+    firstToken,
+  );
+}
+
+function querySummarySingle(
+  db: DatabaseSync,
+  where: string,
+  params: Array<string | number>,
+): UsageSummary {
+  return summaryFromHarnessRows(
+    queryHarnessAggregates(db, where, params),
+    querySingleFirstTokenMedians(db, where, params),
+  );
+}
+
+/** provider/model/project 维度：SQL 已按 (group_key, harness) 分组，内存合并。 */
+function mergeDimensionRows(
+  rows: DimensionAggregateRow[],
+  firstTokenByKey: Map<string, FirstTokenMedians>,
+): GroupStat[] {
+  const merged = new Map<
+    string,
+    { totals: SummaryRow; creditTotals: Map<HarnessId, number>; lastUsed: number }
+  >();
+  for (const row of rows) {
+    let group = merged.get(row.group_key);
+    if (group === undefined) {
+      group = { totals: emptySummaryRow(), creditTotals: new Map(), lastUsed: 0 };
+      merged.set(row.group_key, group);
+    }
+    addSummaryRow(group.totals, row);
+    group.lastUsed = Math.max(group.lastUsed, row.last_used);
+    if (row.has_credit === 1) group.creditTotals.set(row.harness, row.credited_credits);
+  }
+  return Array.from(merged, ([key, group]) => ({
+    key,
+    ...summaryFromRow(
+      group.totals,
+      creditsByHarnessFromRows(
+        Array.from(group.creditTotals, ([harness, credits]) => ({ harness, credits })),
+      ),
+      firstTokenByKey.get(key) ?? EMPTY_FIRST_TOKEN,
+    ),
+    lastUsed: group.lastUsed,
+  })).sort((a, b) => b.requests - a.requests || b.tokens - a.tokens);
+}
+
+/** 4 条 GROUP BY 查询产出全部维度分组与整体 summary（harness 行内存 rollup）。 */
+function queryGroupsAndSummary(
+  db: DatabaseSync,
+  where: string,
+  params: Array<string | number>,
+  firstToken: FirstTokenScan,
+): { groups: UsageView["groups"]; summary: UsageSummary } {
+  const harnessRows = queryHarnessAggregates(db, where, params);
+  const harness: GroupStat[] = harnessRows
+    .map((row) => ({
+      key: row.group_key,
+      ...summaryFromRow(
+        row,
+        row.has_credit === 1
+          ? creditsByHarnessFromRows([
+              { harness: row.group_key, credits: row.credited_credits },
+            ])
+          : [],
+        firstToken.byDimension.harness.get(row.group_key) ?? EMPTY_FIRST_TOKEN,
+      ),
+      lastUsed: row.last_used,
+    }))
+    .sort((a, b) => b.requests - a.requests || b.tokens - a.tokens);
+  return {
+    groups: {
+      harness,
+      provider: mergeDimensionRows(
+        queryDimensionAggregates(db, where, params, "provider"),
+        firstToken.byDimension.provider,
+      ),
+      model: mergeDimensionRows(
+        queryDimensionAggregates(db, where, params, "model"),
+        firstToken.byDimension.model,
+      ),
+      project: mergeDimensionRows(
+        queryDimensionAggregates(db, where, params, "project"),
+        firstToken.byDimension.project,
+      ),
+    },
+    summary: summaryFromHarnessRows(harnessRows, firstToken.overall),
+  };
 }
 
 /** 与 buildTrend 相同的空桶 + 本地时区分桶；聚合值来自 SQL GROUP BY。 */
@@ -447,7 +661,7 @@ function distinctValues(
  * 下拉选项 facet；与前端口径一致：只按 Harness（模型另加所选供应商）过滤，
  * 不随时间范围或计费状态收窄，避免选项随筛选消失。
  */
-function queryFacets(db: DatabaseSync, filters: UsageQueryFilters): UsageFacets {
+export function queryFacets(db: DatabaseSync, filters: UsageQueryFilters): UsageFacets {
   const base = filterSql(filters, new Date(0), {
     skipRange: true,
     skipBilling: true,
@@ -468,6 +682,8 @@ function queryFacets(db: DatabaseSync, filters: UsageQueryFilters): UsageFacets 
 export interface UsageViewContext {
   status: UsageSyncStatus;
   sources: UsageSource[];
+  /** 可选：由 UsageStore 提供按 revision 失效的 facets 内存缓存。 */
+  resolveFacets?: (filters: UsageQueryFilters) => UsageFacets;
 }
 
 /** 服务端聚合视图；status/sources 由调用方在只读事务内提供。 */
@@ -499,17 +715,23 @@ export function buildUsageView(
   }
 
   const { where, params } = filterSql(filters, now);
+  // 单趟首字中位数 + 4 条 GROUP BY 同时产出 groups 与 summary。
+  const firstToken = queryAllFirstTokenMedians(db, where, params);
+  const { groups, summary } = queryGroupsAndSummary(db, where, params, firstToken);
   // 侧栏今日消耗只按 Harness 过滤（range=today），与改造前前端口径一致。
   const todayFilters: UsageQueryFilters = { ...filters, range: "today" };
   const todaySql = filterSql(todayFilters, now, {
     skipBilling: true,
     skipFacet: ["project", "provider", "model"],
   });
-  const filteredCount = (
-    db
-      .prepare(`SELECT COUNT(*) AS total FROM usage_records WHERE ${where}`)
-      .get(...params) as unknown as { total: number }
-  ).total;
+  // range=today 且无额外 facet/billing 筛选时，todaySql 与主 where 完全一致，
+  // 直接复用 summary（0 条 SQL）。
+  const reuseToday =
+    filters.range === "today" &&
+    filters.project === "all" &&
+    filters.provider === "all" &&
+    filters.model === "all" &&
+    filters.billing === "all";
   return {
     revision: status.revision,
     snapshotAvailable: true,
@@ -518,12 +740,14 @@ export function buildUsageView(
     sources,
     scannedFiles,
     skippedFiles,
-    summary: querySummary(db, where, params),
-    todaySummary: querySummary(db, todaySql.where, todaySql.params),
+    summary,
+    todaySummary: reuseToday ? summary : querySummarySingle(db, todaySql.where, todaySql.params),
     trend: queryTrend(db, filters, now),
-    groups: queryGroups(db, where, params),
-    facets: queryFacets(db, filters),
-    filteredCount,
+    groups,
+    facets: context.resolveFacets
+      ? context.resolveFacets(filters)
+      : queryFacets(db, filters),
+    filteredCount: summary.requests,
   };
 }
 
@@ -532,70 +756,92 @@ export const STATS_DAILY_MODEL_MAX_DAYS = 370;
 
 const LOCAL_DAY_BUCKET = "strftime('%Y-%m-%d', timestamp_ms / 1000, 'unixepoch', 'localtime')";
 
-function bucketStatsFromRows(
-  rows: Array<SummaryRow & { bucket: string }>,
-  creditRows: Array<{ bucket: string; harness: HarnessId; credits: number }>,
-): UsageBucketStat[] {
-  const creditTotals = new Map<string, Map<HarnessId, number>>();
-  for (const creditRow of creditRows) {
-    const bucket = creditTotals.get(creditRow.bucket) ?? new Map<HarnessId, number>();
-    bucket.set(creditRow.harness, creditRow.credits);
-    creditTotals.set(creditRow.bucket, bucket);
-  }
-  return rows.map((row) => {
-    const totals = creditTotals.get(row.bucket);
-    const creditsByHarness = HARNESS_OPTIONS.flatMap((option) => {
-      const credits = totals?.get(option.id);
-      return credits === undefined ? [] : [{ harness: option.id, label: option.label, credits }];
-    });
-    return {
-      key: row.bucket,
-      requests: row.requests,
-      credits: row.credits,
-      hasCredit: row.has_credit === 1 || creditsByHarness.length > 0,
-      creditsByHarness,
-      mixedCreditUnits: creditsByHarness.length > 1,
-      unbilledCredits: row.unbilled_credits,
-      tokens: row.tokens,
-      hasTokens: row.has_token_usage === 1,
-      costUsd: row.cost_usd,
-      hasCost: row.has_cost === 1,
-      unpricedRequests: row.unpriced_requests,
-      inputTokens: row.input_tokens,
-      outputTokens: row.output_tokens,
-      cacheReadTokens: row.cache_read_tokens,
-      cacheableInputTokens: row.cacheable_input_tokens,
-      cacheRate:
-        row.cacheable_input_tokens > 0
-          ? row.cache_read_tokens / row.cacheable_input_tokens
-          : 0,
-      successRate: row.requests > 0 ? row.successful / row.requests : 0,
-    };
-  });
+interface BucketRollupItem {
+  key: string;
+  totals: SummaryRow;
+  creditTotals: Map<HarnessId, number>;
 }
 
-/** 日/月桶聚合；bucketFormat 决定粒度，只输出有记录的桶，按桶降序。 */
-function queryBucketStats(
+function bucketStatOf(item: BucketRollupItem): UsageBucketStat {
+  const creditsByHarness = creditsByHarnessFromRows(
+    Array.from(item.creditTotals, ([harness, credits]) => ({ harness, credits })),
+  );
+  const row = item.totals;
+  return {
+    key: item.key,
+    requests: row.requests,
+    credits: row.credits,
+    hasCredit: row.has_credit === 1 || creditsByHarness.length > 0,
+    creditsByHarness,
+    mixedCreditUnits: creditsByHarness.length > 1,
+    unbilledCredits: row.unbilled_credits,
+    tokens: row.tokens,
+    hasTokens: row.has_token_usage === 1,
+    costUsd: row.cost_usd,
+    hasCost: row.has_cost === 1,
+    unpricedRequests: row.unpriced_requests,
+    inputTokens: row.input_tokens,
+    outputTokens: row.output_tokens,
+    cacheReadTokens: row.cache_read_tokens,
+    cacheableInputTokens: row.cacheable_input_tokens,
+    cacheRate:
+      row.cacheable_input_tokens > 0
+        ? row.cache_read_tokens / row.cacheable_input_tokens
+        : 0,
+    successRate: row.requests > 0 ? row.successful / row.requests : 0,
+  };
+}
+
+/**
+ * 日桶单趟聚合：1 条 GROUP BY day, harness 同时得到 daily 与月度 rollup 所需的
+ * 原始字段（含 successful 与 credited_credits），替代原来 daily/monthly 各 2 条。
+ */
+function queryDailyRollups(
   db: DatabaseSync,
   where: string,
   params: Array<string | number>,
-  bucketFormat: "%Y-%m-%d" | "%Y-%m",
-): UsageBucketStat[] {
-  const bucket = `strftime('${bucketFormat}', timestamp_ms / 1000, 'unixepoch', 'localtime')`;
+): BucketRollupItem[] {
   const rows = db
     .prepare(
-      `SELECT ${bucket} AS bucket, ${SUMMARY_SQL}
-       FROM usage_records WHERE ${where} GROUP BY bucket ORDER BY bucket DESC`,
+      `SELECT ${LOCAL_DAY_BUCKET} AS bucket, harness, ${SUMMARY_SQL}, ${CREDITED_CREDITS_SQL}
+       FROM usage_records WHERE ${where} GROUP BY bucket, harness ORDER BY bucket DESC`,
     )
-    .all(...params) as unknown as Array<SummaryRow & { bucket: string }>;
-  // 桶内 Credits 按 Harness 分列（单日可跨 Harness），与 summarizeRecords 一致。
-  const creditRows = db
-    .prepare(
-      `SELECT ${bucket} AS bucket, harness, COALESCE(SUM(credits), 0) AS credits
-       FROM usage_records WHERE ${where} AND has_credit = 1 GROUP BY bucket, harness`,
-    )
-    .all(...params) as unknown as Array<{ bucket: string; harness: HarnessId; credits: number }>;
-  return bucketStatsFromRows(rows, creditRows);
+    .all(...params) as unknown as Array<
+    SummaryRow & { bucket: string; harness: HarnessId; credited_credits: number }
+  >;
+  const byKey = new Map<string, BucketRollupItem>();
+  for (const row of rows) {
+    let item = byKey.get(row.bucket);
+    if (item === undefined) {
+      item = { key: row.bucket, totals: emptySummaryRow(), creditTotals: new Map() };
+      byKey.set(row.bucket, item);
+    }
+    addSummaryRow(item.totals, row);
+    if (row.has_credit === 1) item.creditTotals.set(row.harness, row.credited_credits);
+  }
+  return Array.from(byKey.values()).sort((a, b) =>
+    a.key < b.key ? 1 : a.key > b.key ? -1 : 0,
+  );
+}
+
+/** 月度由日桶内存 rollup（跨日累加 successful 等整数，避免平均成功率误差）。 */
+function monthlyRollups(daily: BucketRollupItem[]): BucketRollupItem[] {
+  const byMonth = new Map<string, BucketRollupItem>();
+  for (const item of daily) {
+    const month = item.key.slice(0, 7);
+    let target = byMonth.get(month);
+    if (target === undefined) {
+      target = { key: month, totals: emptySummaryRow(), creditTotals: new Map() };
+      byMonth.set(month, target);
+    }
+    addSummaryRow(target.totals, item.totals);
+    for (const [harness, credits] of item.creditTotals) {
+      target.creditTotals.set(harness, (target.creditTotals.get(harness) ?? 0) + credits);
+    }
+  }
+  return Array.from(byMonth.values()).sort((a, b) =>
+    a.key < b.key ? 1 : a.key > b.key ? -1 : 0,
+  );
 }
 
 interface ModelBucketRow {
@@ -671,22 +917,21 @@ function queryDailyModels(
   db: DatabaseSync,
   where: string,
   params: Array<string | number>,
+  daily: UsageBucketStat[],
 ): { rows: UsageDayModelStat[]; truncated: boolean } {
-  const dayCount = (
-    db
-      .prepare(`SELECT COUNT(DISTINCT ${LOCAL_DAY_BUCKET}) AS days FROM usage_records WHERE ${where}`)
-      .get(...params) as unknown as { days: number }
-  ).days;
-  const truncated = dayCount > STATS_DAILY_MODEL_MAX_DAYS;
-  const dayLimit = truncated
-    ? `AND ${LOCAL_DAY_BUCKET} IN (
-        SELECT day FROM (
-          SELECT DISTINCT ${LOCAL_DAY_BUCKET} AS day FROM usage_records
-          WHERE ${where} ORDER BY day DESC LIMIT ${STATS_DAILY_MODEL_MAX_DAYS}
-        )
-      )`
-    : "";
-  const rows = queryModelBuckets(db, where, params, LOCAL_DAY_BUCKET, dayLimit, truncated ? params : []);
+  // daily 已按 YYYY-MM-DD DESC 排好：天数与截断点都无需额外 COUNT/子查询。
+  if (daily.length === 0) return { rows: [], truncated: false };
+  const truncated = daily.length > STATS_DAILY_MODEL_MAX_DAYS;
+  const extraWhere = truncated ? `AND ${LOCAL_DAY_BUCKET} >= ?` : "";
+  const extraParams = truncated ? [daily[STATS_DAILY_MODEL_MAX_DAYS - 1]!.key] : [];
+  const rows = queryModelBuckets(
+    db,
+    where,
+    params,
+    LOCAL_DAY_BUCKET,
+    extraWhere,
+    extraParams,
+  );
   return {
     rows: rows.map((row) => ({ day: row.bucket, ...modelBucketStat(row) })),
     truncated,
@@ -705,6 +950,51 @@ function queryMonthlyModels(
     month: row.bucket,
     ...modelBucketStat(row),
   }));
+}
+
+/** 未截断时由 dailyModels 内存 rollup 月度模型，省去一条月×模型全表扫描。 */
+function rollupMonthlyModels(rows: UsageDayModelStat[]): UsageMonthModelStat[] {
+  const byKey = new Map<string, UsageMonthModelStat>();
+  for (const row of rows) {
+    const month = row.day.slice(0, 7);
+    const key = `${month}\u0000${row.model}`;
+    const existing = byKey.get(key);
+    if (existing === undefined) {
+      byKey.set(key, {
+        month,
+        model: row.model,
+        provider: row.provider,
+        requests: row.requests,
+        tokens: row.tokens,
+        hasTokens: row.hasTokens,
+        inputTokens: row.inputTokens,
+        outputTokens: row.outputTokens,
+        cacheReadTokens: row.cacheReadTokens,
+        credits: row.credits,
+        hasCredit: row.hasCredit,
+        costUsd: row.costUsd,
+        hasCost: row.hasCost,
+        unpricedRequests: row.unpricedRequests,
+      });
+      continue;
+    }
+    // SQLite MIN(provider) 是二进制码位比较；JS 字符串 < 对 ASCII/UTF-8 等价。
+    existing.provider = row.provider < existing.provider ? row.provider : existing.provider;
+    existing.requests += row.requests;
+    existing.tokens += row.tokens;
+    existing.hasTokens = existing.hasTokens || row.hasTokens;
+    existing.inputTokens += row.inputTokens;
+    existing.outputTokens += row.outputTokens;
+    existing.cacheReadTokens += row.cacheReadTokens;
+    existing.credits += row.credits;
+    existing.hasCredit = existing.hasCredit || row.hasCredit;
+    existing.costUsd += row.costUsd;
+    existing.hasCost = existing.hasCost || row.hasCost;
+    existing.unpricedRequests += row.unpricedRequests;
+  }
+  return Array.from(byKey.values()).sort((a, b) =>
+    a.month > b.month ? -1 : a.month < b.month ? 1 : b.tokens - a.tokens,
+  );
 }
 
 /** 统计面板聚合视图；status 由调用方在只读事务内提供。 */
@@ -726,15 +1016,20 @@ export function buildStatsView(
     };
   }
   const { where, params } = filterSql(filters, now);
-  const dailyModels = queryDailyModels(db, where, params);
+  // daily 单趟 GROUP BY day, harness；monthly 与 monthlyModels 均由内存 rollup。
+  const dailyRollups = queryDailyRollups(db, where, params);
+  const daily = dailyRollups.map(bucketStatOf);
+  const dailyModels = queryDailyModels(db, where, params, daily);
   return {
     revision: status.revision,
     snapshotAvailable: true,
-    daily: queryBucketStats(db, where, params, "%Y-%m-%d"),
-    monthly: queryBucketStats(db, where, params, "%Y-%m"),
+    daily,
+    monthly: monthlyRollups(dailyRollups).map(bucketStatOf),
     dailyModels: dailyModels.rows,
     dailyModelsTruncated: dailyModels.truncated,
-    monthlyModels: queryMonthlyModels(db, where, params),
+    monthlyModels: dailyModels.truncated
+      ? queryMonthlyModels(db, where, params)
+      : rollupMonthlyModels(dailyModels.rows),
   };
 }
 

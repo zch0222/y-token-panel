@@ -31,22 +31,70 @@ registerHooks({
   },
 });
 
-async function main() {
-  const entryUrl = pathToFileURL(
-    path.join(workerData.rootDir, "src", "lib", "usage-worker-entry.ts"),
-  ).href;
-  const { runUsageScanInWorker } = await import(entryUrl);
-  const result = await runUsageScanInWorker(workerData.databasePath, workerData.harness);
-  parentPort.postMessage({ type: "complete", result });
+function errorPayload(error) {
+  return {
+    message: error instanceof Error ? error.message : String(error),
+    stack: error instanceof Error ? error.stack : undefined,
+  };
 }
 
-main().catch((error) => {
-  parentPort.postMessage({
-    type: "error",
-    error: {
-      message: error instanceof Error ? error.message : String(error),
-      stack: error instanceof Error ? error.stack : undefined,
-    },
-  });
-  process.exitCode = 1;
+function postError(id, error) {
+  if (parentPort === null) return;
+  parentPort.postMessage({ type: "error", id, error: errorPayload(error) });
+}
+
+let runner;
+let loadError;
+const ready = (async () => {
+  try {
+    const entryUrl = pathToFileURL(
+      path.join(workerData.rootDir, "src", "lib", "usage-worker-entry.ts"),
+    ).href;
+    const entry = await import(entryUrl);
+    runner = entry.createUsageWorkerRunner(workerData.databasePath);
+  } catch (error) {
+    loadError = error;
+    process.exitCode = 1;
+  }
+})();
+
+async function handle(message) {
+  await ready;
+  if (message?.type === "shutdown") {
+    try {
+      runner?.close();
+    } catch {
+      // 已关闭或异常中止时忽略。
+    }
+    try {
+      parentPort?.postMessage({ type: "shutdown_ack" });
+    } catch {
+      // 父线程已断开时忽略。
+    }
+    parentPort?.close();
+    return;
+  }
+  if (message?.type !== "run") return;
+  if (loadError || runner === undefined) {
+    postError(message.id, loadError ?? new Error("用量同步 worker 入口未就绪"));
+    process.exitCode = 1;
+    return;
+  }
+  try {
+    const outcome = await runner.run(message.harness);
+    parentPort?.postMessage({
+      type: "complete",
+      id: message.id,
+      result: outcome.result,
+      hadRebuild: outcome.hadRebuild,
+    });
+  } catch (error) {
+    postError(message.id, error);
+  }
+}
+
+// 所有请求串行处理：同一 worker 任意时刻只执行一轮扫描/提交。
+let chain = Promise.resolve();
+parentPort?.on("message", (message) => {
+  chain = chain.then(() => handle(message)).catch(() => undefined);
 });

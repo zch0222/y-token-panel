@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { PRECISE_FIRST_TOKEN_HARNESSES } from "@/lib/first-token";
 import {
   buildTrend,
   filterUsageRecords,
@@ -60,6 +61,12 @@ const HARNESS_IDS: HarnessId[] = [
 const PROJECTS = ["project-alpha", "project-beta", "项目中文"];
 const PROVIDERS = ["Anthropic", "OpenAI", "DeepSeek"];
 const MODELS = ["claude-sonnet", "gpt-5", "deepseek-v3"];
+/** 会携带 firstTokenMs 的来源：精确计时（zcode/dsh/kcode）+ 估算计时（claude/codex）。 */
+const FIRST_TOKEN_HARNESSES = new Set<HarnessId>([
+  ...PRECISE_FIRST_TOKEN_HARNESSES,
+  "claude",
+  "codex",
+]);
 
 function generateRecords(count: number, seed: number): UsageRecord[] {
   const random = createRandom(seed);
@@ -100,10 +107,72 @@ function generateRecords(count: number, seed: number): UsageRecord[] {
       ...(billable === false ? { billable, reportedCredits: Number((random() * 2).toFixed(4)) } : billable === true ? { billable } : {}),
       ...(random() < 0.3 ? { contextUsageRatio: random() } : {}),
       ...(random() < 0.7 ? { estimatedDurationMs: Math.floor(random() * 8000) + 1 } : {}),
+      // error 记录也照常携带 firstTokenMs，覆盖双侧 status = 'success' 过滤。
+      ...(FIRST_TOKEN_HARNESSES.has(harness) && random() < 0.8
+        ? { firstTokenMs: Math.floor(random() * 6000) + 1 }
+        : {}),
       status: random() < 0.95 ? "success" : "error",
     });
   }
   return records;
+}
+
+/**
+ * 固定落在 2026-11-08（测试 now 当天）窗口的首字记录：
+ * 精确（zcode/dsh/kcode）→ 中位数 1500；估算（其余五源）→ 中位数 2000；
+ * error 记录照常携带 firstTokenMs，覆盖双侧 status = 'success' 过滤。
+ * 每个 harness 都有记录，保证 harness 收窄的非复用 todaySummary 也命中非空桶。
+ * 插入顺序与时间戳均打乱：无论按 rowid ASC 还是 timestamp_ms DESC 扫描，
+ * 两桶序列的中间元素都不等于真中位数（覆盖 SQL ORDER BY first_token_ms 排序）。
+ */
+function todayFirstTokenRecords(): UsageRecord[] {
+  const base = {
+    sessionId: "session-ft-today",
+    project: "project-alpha",
+    model: "gpt-5",
+    provider: "OpenAI",
+    outputTokens: 10,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    inputTokenSemantics: "fresh" as const,
+    hasTokenUsage: true,
+    credits: 0,
+    hasCredit: false,
+    status: "success" as const,
+  };
+  const record = (
+    harness: HarnessId,
+    firstTokenMs: number,
+    hour: number,
+    minute: number,
+    status: "success" | "error" = "success",
+  ): UsageRecord => ({
+    ...base,
+    id: `${harness}:ft-today-${firstTokenMs}`,
+    requestId: `request-ft-today-${harness}-${firstTokenMs}`,
+    harness,
+    firstTokenMs,
+    // tokens 随 firstTokenMs 变化，避免分组排序在 (requests, tokens) 上精确打平。
+    inputTokens: 100 + firstTokenMs,
+    totalTokens: 110 + firstTokenMs,
+    timestamp: new Date(2026, 10, 8, hour, minute, 0).getTime(),
+    status,
+  });
+  return [
+    // 精确桶 rowid 序 2500,500,1500（中间 500）；timestamp DESC 序 1500,500,2500（中间 500）。
+    record("zcode", 2500, 9, 0),
+    record("dsh", 500, 11, 0),
+    record("kcode", 1500, 13, 0),
+    // 估算桶 rowid 序 3000,800,4000,1200,2000（中间 4000）；
+    // timestamp DESC 序 3000,1200,800,2000,4000（中间 800）。
+    record("qoder", 3000, 14, 0),
+    record("claude", 800, 10, 30),
+    record("workbuddy", 4000, 9, 30),
+    record("codex", 1200, 12, 30),
+    record("codebuddy", 2000, 10, 0),
+    record("zcode", 9999, 12, 0, "error"),
+    record("claude", 7777, 11, 30, "error"),
+  ];
 }
 
 function sourceOf(harness: HarnessId, recordCount: number): UsageSource {
@@ -117,7 +186,7 @@ function sourceOf(harness: HarnessId, recordCount: number): UsageSource {
   };
 }
 
-function commitRecords(store: UsageStore, records: UsageRecord[]): void {
+function commitRecords(store: UsageStore, records: UsageRecord[]): UsageRecord[] {
   const counts = new Map<HarnessId, number>();
   for (const record of records) counts.set(record.harness, (counts.get(record.harness) ?? 0) + 1);
   const usage: UsageResponse = {
@@ -128,6 +197,10 @@ function commitRecords(store: UsageStore, records: UsageRecord[]): void {
     syncedAt: new Date(2026, 10, 8, 15, 31, 0).getTime(),
   };
   store.commitSnapshot(usage, usage.syncedAt);
+  // 返回落库后的记录：commitSnapshot 会按内置价目 enrich 成本列
+  // （gpt-5 / deepseek-v3 命中定价，claude-sonnet 保持未定价），
+  // 期望管线必须与存储侧同口径（含 totalCostUsd / hasCost）对比。
+  return store.getSnapshot()!.records;
 }
 
 /** SQL 聚合与 JS 管线（filterUsageRecords + summarizeRecords 等）逐字段对比。 */
@@ -159,6 +232,11 @@ function expectCloseSummary(
       8,
     );
   }
+  expect(actual.costUsd).toBeCloseTo(expected.costUsd, 8);
+  expect(actual.hasCost).toBe(expected.hasCost);
+  expect(actual.unpricedRequests).toBe(expected.unpricedRequests);
+  expect(actual.firstTokenMedianMs).toBe(expected.firstTokenMedianMs);
+  expect(actual.estFirstTokenMedianMs).toBe(expected.estFirstTokenMedianMs);
 }
 
 const FILTER_CASES: UsageQueryFilters[] = [
@@ -210,15 +288,15 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
     "筛选 %s 的汇总、趋势与分组与 JS 全量管线一致",
     (_name, filters) => {
       const store = openStore();
-      const records = generateRecords(400, 20261108);
-      commitRecords(store, records);
+      const records = [...generateRecords(400, 20261108), ...todayFirstTokenRecords()];
+      const storedRecords = commitRecords(store, records);
       const now = new Date(2026, 10, 8, 15, 30, 0);
       const view = store.queryView(filters, now);
 
       expect(view.snapshotAvailable).toBe(true);
       const custom = { start: filters.start, end: filters.end };
       const expectedRecords = filterUsageRecords(
-        records,
+        storedRecords,
         filters.range,
         filters.project,
         filters.provider,
@@ -233,7 +311,7 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
 
       // 侧栏今日消耗只按 Harness 过滤。
       const expectedToday = filterUsageRecords(
-        records,
+        storedRecords,
         "today",
         "all",
         "all",
@@ -241,6 +319,29 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
         now,
         filters.harness,
       );
+      // range=today 且无 facet/billing 筛选时 todaySummary 复用 summary 同一对象；
+      // 其余筛选走 querySummarySingle 独立计算，两者结果都必须与 JS 管线一致。
+      if (
+        filters.range === "today" &&
+        filters.project === "all" &&
+        filters.provider === "all" &&
+        filters.model === "all" &&
+        filters.billing === "all"
+      ) {
+        expect(view.todaySummary).toBe(view.summary);
+      } else {
+        expect(view.todaySummary).not.toBe(view.summary);
+        // 非复用路径（querySingleFirstTokenMedians）必须命中非空首字中位数：
+        // harness 收窄时只要求该来源对应口径的桶非空。
+        if (filters.harness === "all") {
+          expect(view.todaySummary.firstTokenMedianMs).not.toBeNull();
+          expect(view.todaySummary.estFirstTokenMedianMs).not.toBeNull();
+        } else if (PRECISE_FIRST_TOKEN_HARNESSES.has(filters.harness)) {
+          expect(view.todaySummary.firstTokenMedianMs).not.toBeNull();
+        } else {
+          expect(view.todaySummary.estFirstTokenMedianMs).not.toBeNull();
+        }
+      }
       expectCloseSummary(view.todaySummary, summarizeRecords(expectedToday));
 
       const expectedTrend = buildTrend(expectedRecords, filters.range, now, custom);
@@ -272,7 +373,7 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
       }
 
       // facet 与前端口径一致：只按 Harness（模型另加供应商）过滤，不随范围收窄。
-      const harnessRecords = records.filter(
+      const harnessRecords = storedRecords.filter(
         (record) => filters.harness === "all" || record.harness === filters.harness,
       );
       expect(view.facets.projects).toEqual(
@@ -654,6 +755,9 @@ describe("UsageStore 统计面板聚合", () => {
         8,
       );
     }
+    expect(actual.costUsd).toBeCloseTo(expected.costUsd, 8);
+    expect(actual.hasCost).toBe(expected.hasCost);
+    expect(actual.unpricedRequests).toBe(expected.unpricedRequests);
   }
 
   it.each(FILTER_CASES.map((filters) => [JSON.stringify(filters), filters] as const))(
@@ -661,14 +765,14 @@ describe("UsageStore 统计面板聚合", () => {
     (_name, filters) => {
       const store = openStore();
       const records = generateRecords(400, 20261108);
-      commitRecords(store, records);
+      const storedRecords = commitRecords(store, records);
       const now = new Date(2026, 10, 8, 15, 30, 0);
       const stats = store.queryStats(filters, now);
 
       expect(stats.snapshotAvailable).toBe(true);
       const custom = { start: filters.start, end: filters.end };
       const expectedRecords = filterUsageRecords(
-        records,
+        storedRecords,
         filters.range,
         filters.project,
         filters.provider,
@@ -721,6 +825,14 @@ describe("UsageStore 统计面板聚合", () => {
         );
         expect(row.hasTokens).toBe(rows.some((record) => record.hasTokenUsage));
         expect(row.hasCredit).toBe(rows.some((record) => record.hasCredit));
+        expect(row.costUsd).toBeCloseTo(
+          rows.reduce((sum, record) => sum + (record.totalCostUsd ?? 0), 0),
+          8,
+        );
+        expect(row.hasCost).toBe(rows.some((record) => record.hasCost === true));
+        expect(row.unpricedRequests).toBe(
+          rows.filter((record) => record.hasTokenUsage && record.hasCost !== true).length,
+        );
         // provider 取组内字典序最小值。
         expect(row.provider).toBe(
           Array.from(new Set(rows.map((record) => record.provider))).sort()[0],
@@ -745,6 +857,14 @@ describe("UsageStore 统计面板聚合", () => {
           rows.reduce((sum, record) => sum + record.credits, 0),
           8,
         );
+        expect(row.costUsd).toBeCloseTo(
+          rows.reduce((sum, record) => sum + (record.totalCostUsd ?? 0), 0),
+          8,
+        );
+        expect(row.hasCost).toBe(rows.some((record) => record.hasCost === true));
+        expect(row.unpricedRequests).toBe(
+          rows.filter((record) => record.hasTokenUsage && record.hasCost !== true).length,
+        );
         expect(row.provider).toBe(
           Array.from(new Set(rows.map((record) => record.provider))).sort()[0],
         );
@@ -756,14 +876,14 @@ describe("UsageStore 统计面板聚合", () => {
     const store = openStore();
     const day = 24 * 60 * 60 * 1000;
     const base = new Date(2026, 10, 8, 15, 30, 0).getTime();
-    // 380 个不同日期的记录（每天 1 条，同一模型）。
+    // 380 个不同日期的记录（每天 1 条，同一可定价模型，覆盖截断回退 SQL 的成本列）。
     const records: UsageRecord[] = Array.from({ length: 380 }, (_, index) => ({
       id: `claude:day-${index}`,
       requestId: `request-day-${index}`,
       sessionId: "session-1",
       harness: "claude" as const,
       project: "project-alpha",
-      model: "claude-sonnet",
+      model: "gpt-5",
       provider: "Anthropic",
       timestamp: base - index * day,
       inputTokens: 100,
@@ -777,7 +897,7 @@ describe("UsageStore 统计面板聚合", () => {
       hasCredit: false,
       status: "success" as const,
     }));
-    commitRecords(store, records);
+    const storedRecords = commitRecords(store, records);
     const stats = store.queryStats(
       { range: "all", harness: "all", project: "all", provider: "all", model: "all", billing: "all" },
       new Date(2026, 10, 8, 15, 30, 0),
@@ -787,9 +907,39 @@ describe("UsageStore 统计面板聚合", () => {
     const days = stats.dailyModels.map((row) => row.day);
     expect(days[0]).toBe(dayKeyOf(base));
     expect(days[days.length - 1]).toBe(dayKeyOf(base - 369 * day));
-    // 日桶与月×模型不受截断影响。
+    // 日桶与月×模型不受截断影响：回退 SQL 必须把全部 380 天计入，含最早月份。
     expect(stats.daily.length).toBe(380);
-    expect(stats.monthlyModels.length).toBeGreaterThan(0);
+    const monthPairs = new Map<string, UsageRecord[]>();
+    for (const record of storedRecords) {
+      const key = `${monthKeyOf(record.timestamp)}|${record.model}`;
+      monthPairs.set(key, [...(monthPairs.get(key) ?? []), record]);
+    }
+    expect(stats.monthlyModels.length).toBe(monthPairs.size);
+    expect(stats.monthlyModels.reduce((sum, row) => sum + row.requests, 0)).toBe(380);
+    expect(stats.monthlyModels.map((row) => row.month)).toContain(
+      monthKeyOf(base - 379 * day),
+    );
+    for (const row of stats.monthlyModels) {
+      const rows = monthPairs.get(`${row.month}|${row.model}`)!;
+      expect(rows).toBeDefined();
+      expect(row.requests).toBe(rows.length);
+      expect(row.tokens).toBe(rows.reduce((sum, record) => sum + record.totalTokens, 0));
+      expect(row.credits).toBeCloseTo(
+        rows.reduce((sum, record) => sum + record.credits, 0),
+        8,
+      );
+      expect(row.costUsd).toBeCloseTo(
+        rows.reduce((sum, record) => sum + (record.totalCostUsd ?? 0), 0),
+        8,
+      );
+      expect(row.hasCost).toBe(rows.some((record) => record.hasCost === true));
+      expect(row.unpricedRequests).toBe(
+        rows.filter((record) => record.hasTokenUsage && record.hasCost !== true).length,
+      );
+      expect(row.provider).toBe(
+        Array.from(new Set(rows.map((record) => record.provider))).sort()[0],
+      );
+    }
   });
 
   it("空库统计视图不伪造零用量", () => {
@@ -808,5 +958,44 @@ describe("UsageStore 统计面板聚合", () => {
     expect(stats.dailyModels).toEqual([]);
     expect(stats.dailyModelsTruncated).toBe(false);
     expect(stats.monthlyModels).toEqual([]);
+  });
+});
+
+describe("facets 内存缓存", () => {
+  it("同一 revision 复用且返回防污染副本，提交后新值立即生效", () => {
+    const store = openStore();
+    commitRecords(store, generateRecords(50, 20261108));
+    const filters: UsageQueryFilters = {
+      range: "all",
+      harness: "all",
+      project: "all",
+      provider: "all",
+      model: "all",
+      billing: "all",
+    };
+    const first = store.queryView(filters);
+    const expectedProjects = [...first.facets.projects];
+
+    // 外部修改返回数组不得污染缓存。
+    first.facets.projects.push("mutated-project");
+    first.facets.providers.push("mutated-provider");
+    const second = store.queryView(filters);
+    expect(second.facets.projects).toEqual(expectedProjects);
+    expect(second.facets.projects).not.toContain("mutated-project");
+    expect(second.facets.providers).not.toContain("mutated-provider");
+
+    // 新提交递增 revision 后，新项目/供应商/模型立即出现在 facets。
+    const extra = generateRecords(1, 424242).map((record) => ({
+      ...record,
+      id: "extra-record",
+      project: "project-new",
+      provider: "NewProvider",
+      model: "new-model",
+    }));
+    commitRecords(store, extra);
+    const third = store.queryView(filters);
+    expect(third.facets.projects).toContain("project-new");
+    expect(third.facets.providers).toContain("NewProvider");
+    expect(third.facets.models).toContain("new-model");
   });
 });
