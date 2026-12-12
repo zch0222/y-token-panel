@@ -548,6 +548,30 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
     expect(huge.records.length).toBe(expected.length);
   });
 
+  it("日志搜索与状态筛选先于分页，导出与分页匹配相同的记录", () => {
+    const store = openStore();
+    const rows = generateRecords(30, 99);
+    for (const [index, record] of rows.entries()) {
+      record.status = index % 2 ? "error" : "success";
+      record.project = index < 24 ? "Project_%ABC" : "ProjectXABC";
+    }
+    commitRecords(store, rows);
+    const parsed = parseUsageQueryParams(new URLSearchParams({
+      range: "all", search: "  _%abc  ", status: "error",
+    }));
+    if (!parsed.ok) throw new Error(parsed.error);
+    const { filters } = parsed.value;
+    const exported = store.queryRecordsForExport(filters);
+    expect(exported).toHaveLength(12);
+    expect(exported.every((row) => row.project === "Project_%ABC" && row.status === "error")).toBe(true);
+    expect(store.queryRecordsPage(filters, 1, 10)).toMatchObject({ total: 12, records: exported.slice(10) });
+    expect(store.queryRecordsPage({ ...filters, search: "REQUEST-23" }, 0, 10).total).toBe(1);
+    expect(store.queryRecordsPage({ ...filters, search: "session-3" }, 0, 10).total).toBe(2);
+    expect(store.queryView(filters).summary.requests).toBe(30);
+    expect(parseUsageQueryParams(new URLSearchParams({ status: "unknown" })).ok).toBe(false);
+    expect(parseUsageQueryParams(new URLSearchParams({ search: "a".repeat(301) })).ok).toBe(false);
+  });
+
   it("单条详情按 harness 与 record ID 查询", () => {
     const store = openStore();
     const records = generateRecords(5, 9);

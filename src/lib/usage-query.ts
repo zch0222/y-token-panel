@@ -28,6 +28,7 @@ import {
   type UsageFacets,
   type UsageQueryFilters,
   type UsageRecord,
+  type UsageRecordFilters,
   type UsageRecordsPage,
   type UsageSource,
   type UsageStatsView,
@@ -1033,16 +1034,32 @@ export function buildStatsView(
   };
 }
 
+function recordFilterSql(filters: UsageRecordFilters, now: Date): FilterSql {
+  const query = filterSql(filters, now);
+  if (filters.status) {
+    query.where += " AND status = ?";
+    query.params.push(filters.status);
+  }
+  if (filters.search) {
+    // 按字面匹配，ID 或模型名里的 % 和 _ 也可直接检索。
+    const fields = ["model", "project", "request_id", "session_id"];
+    const matches = fields.map((field) => `instr(lower(${field}), lower(?)) > 0`);
+    query.where += ` AND (${matches.join(" OR ")})`;
+    query.params.push(...Array(fields.length).fill(filters.search));
+  }
+  return query;
+}
+
 /** 请求日志分页；越界页码钳制到最后一页，排序确定性依赖 (timestamp_ms, rowid)。 */
 export function buildRecordsPage(
   db: DatabaseSync,
-  filters: UsageQueryFilters,
+  filters: UsageRecordFilters,
   page: number,
   pageSize: number,
   now: Date,
   revision: number,
 ): UsageRecordsPage {
-  const { where, params } = filterSql(filters, now);
+  const { where, params } = recordFilterSql(filters, now);
   const total = (
     db
       .prepare(`SELECT COUNT(*) AS total FROM usage_records WHERE ${where}`)
@@ -1081,10 +1098,10 @@ export function findUsageRecord(
 /** CSV 导出用：同筛选的全部记录，排序与分页一致。 */
 export function findAllUsageRecords(
   db: DatabaseSync,
-  filters: UsageQueryFilters,
+  filters: UsageRecordFilters,
   now: Date,
 ): UsageRecord[] {
-  const { where, params } = filterSql(filters, now);
+  const { where, params } = recordFilterSql(filters, now);
   const rows = db
     .prepare(
       `SELECT * FROM usage_records WHERE ${where} ORDER BY timestamp_ms DESC, id ASC`,
@@ -1094,7 +1111,7 @@ export function findAllUsageRecords(
 }
 
 export interface UsageQueryParams {
-  filters: UsageQueryFilters;
+  filters: UsageRecordFilters;
   page: number;
   pageSize: number;
 }
@@ -1154,7 +1171,7 @@ function parseTimestampMs(
 
 /** 路由共享的查询参数解析；非法值返回 400 文案而不是静默回退。 */
 export function parseUsageQueryParams(searchParams: URLSearchParams): ParseUsageQueryResult {
-  const filters: UsageQueryFilters = {
+  const filters: UsageRecordFilters = {
     range: "today",
     harness: "all",
     project: "all",
@@ -1184,6 +1201,16 @@ export function parseUsageQueryParams(searchParams: URLSearchParams): ParseUsage
   const billing = parseEnum(searchParams, "billing", BILLING_VALUES, filters.billing);
   if (billing === null) return { ok: false, error: "billing 参数非法" };
   filters.billing = billing;
+  const status = searchParams.get("status");
+  if (status) {
+    if (status !== "success" && status !== "error") return { ok: false, error: "status 参数非法" };
+    filters.status = status;
+  }
+  const search = searchParams.get("search")?.trim();
+  if (search) {
+    if (search.length > MAX_FILTER_TEXT_LENGTH) return { ok: false, error: "search 参数过长" };
+    filters.search = search;
+  }
   for (const key of ["project", "provider", "model"] as const) {
     const value = parseFilterText(searchParams, key);
     if (value === null) return { ok: false, error: `${key} 参数非法` };

@@ -31,6 +31,7 @@ import {
   HARNESS_OPTIONS,
   type HarnessId,
   type UsageQueryFilters,
+  type UsageRecordFilters,
   type UsageRecord,
   type UsageRecordsPage,
   type UsageResponse,
@@ -2660,7 +2661,7 @@ export class UsageStore {
 
   /** 请求日志分页；页大小由调用方（路由）钳制。 */
   queryRecordsPage(
-    filters: UsageQueryFilters,
+    filters: UsageRecordFilters,
     page: number,
     pageSize: number,
     now = new Date(),
@@ -2676,7 +2677,7 @@ export class UsageStore {
   }
 
   /** CSV 导出用：同筛选的全部记录（仅导出路由调用，不受分页限制）。 */
-  queryRecordsForExport(filters: UsageQueryFilters, now = new Date()): UsageRecord[] {
+  queryRecordsForExport(filters: UsageRecordFilters, now = new Date()): UsageRecord[] {
     return this.readTransaction(() => findAllUsageRecords(this.db, filters, now));
   }
 

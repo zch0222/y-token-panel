@@ -37,12 +37,15 @@ import { ModelPresetsView } from "@/components/dashboard/model-presets-view";
 import { PricingView } from "@/components/dashboard/pricing-view";
 import { CreditBreakdown } from "@/components/dashboard/credit-breakdown";
 import { CustomRangePicker } from "@/components/dashboard/custom-range-picker";
-import { HarnessSwitcher } from "@/components/dashboard/harness-switcher";
+import { HarnessSelect, HarnessSwitcher } from "@/components/dashboard/harness-switcher";
+import { HarnessComparisonView } from "@/components/dashboard/harness-comparison-view";
+import { ModelAnalysisView } from "@/components/dashboard/model-analysis-view";
+import { RequestLogView } from "@/components/dashboard/request-log-view";
 import { MobileNavigation, Sidebar, type DashboardView } from "@/components/dashboard/sidebar";
 import { InstallAppButton } from "@/components/pwa/install-app-button";
 import { StatsView } from "@/components/dashboard/stats-view";
 import { UsageChart, type ChartType } from "@/components/dashboard/usage-chart";
-import { UsageTables, type DetailTab } from "@/components/dashboard/usage-tables";
+import { UsageTables, type DetailTab, type LogPageProps } from "@/components/dashboard/usage-tables";
 import { formatUsdCost } from "@/lib/model-pricing";
 import { cn } from "@/lib/utils";
 import { UsageDashboardController } from "@/lib/usage-dashboard-controller";
@@ -63,9 +66,11 @@ import {
   type CreditBreakdownItem,
   type HarnessFilter,
   type HarnessId,
+  type LogFilters,
   type MetricKey,
   type RangeKey,
   type UsageQueryFilters,
+  type UsageRecordFilters,
   type UsageRecordsPage,
   type UsageStatsView,
   type UsageSummary,
@@ -218,17 +223,17 @@ function getChartNotice(
 const viewTitles: Record<DashboardView, { title: string; subtitle: string }> = {
   overview: { title: "用量统计", subtitle: "集中追踪 AI Harness 的 Token、Credits 与请求" },
   stats: { title: "统计面板", subtitle: "在日历中选择日 / 月，用图表查看用量与模型排名" },
-  logs: { title: "请求日志", subtitle: "查看每一次模型调用的本地用量明细" },
-  models: { title: "模型分析", subtitle: "比较不同模型的使用量与缓存效率" },
+  logs: { title: "请求日志", subtitle: "按时间查看调用记录，定位失败请求和会话" },
+  models: { title: "模型分析", subtitle: "查看模型用量分布，比较成本、响应速度与缓存效率" },
   projects: { title: "项目统计", subtitle: "了解各项目在不同 Harness 中的使用情况" },
-  harnesses: { title: "Harness 对比", subtitle: "比较不同 AI Harness 的请求与消耗" },
+  harnesses: { title: "Harness 对比", subtitle: "选择两个 Harness，对比用量、响应速度与成功率" },
   pricing: { title: "模型价格", subtitle: "维护本地价格目录并同步 models.dev" },
   balance: { title: "余额查询", subtitle: "查询供应商账户余额与额度，内置限流保护" },
   presets: { title: "模型预设", subtitle: "维护各模型的通用配置，在 Harness 的模型配置里按名称或手动匹配" },
   kcode: { title: "Kimi Code 配置", subtitle: "管理 ~/.kimi-code/config.toml 的供应商、模型与思考设置" },
 };
 
-function usageQuerySearch(filters: UsageQueryFilters, extra: Record<string, string> = {}): string {
+function usageQuerySearch(filters: UsageRecordFilters, extra: Record<string, string> = {}): string {
   return new URLSearchParams({
     range: filters.range,
     ...(filters.range === "custom" && filters.start !== undefined && filters.end !== undefined
@@ -239,6 +244,8 @@ function usageQuerySearch(filters: UsageQueryFilters, extra: Record<string, stri
     provider: filters.provider,
     model: filters.model,
     billing: filters.billing,
+    ...(filters.status && { status: filters.status }),
+    ...(filters.search && { search: filters.search }),
     ...extra,
   }).toString();
 }
@@ -252,7 +259,7 @@ async function fetchUsageView(filters: UsageQueryFilters): Promise<UsageView> {
 }
 
 async function fetchUsageRecordsPage(
-  filters: UsageQueryFilters,
+  filters: UsageRecordFilters,
   page: number,
   pageSize: number,
 ): Promise<UsageRecordsPage> {
@@ -323,6 +330,7 @@ export function UsageDashboard() {
   const [provider, setProvider] = useState("all");
   const [model, setModel] = useState("all");
   const [billing, setBilling] = useState<BillingFilter>("all");
+  const [logFilters, setLogFilters] = useState<LogFilters>({});
   const [metric, setMetric] = useState<MetricKey>("tokens");
   const [chartType, setChartType] = useState<ChartType>("bar");
   const [tab, setTab] = useState<DetailTab>("models");
@@ -373,9 +381,14 @@ export function UsageDashboard() {
     }),
     [range, customRange, harness, project, provider, model, billing],
   );
+  const search = logFilters.search?.trim() || undefined;
+  const searchPending = search !== controller.getLogFilters().search;
   useEffect(() => {
-    controller.setFilters(filters);
-  }, [controller, filters]);
+    const apply = () => controller.setFilters(filters, { status: logFilters.status, search });
+    if (!search || !searchPending) return apply();
+    const timer = window.setTimeout(apply, 250);
+    return () => window.clearTimeout(timer);
+  }, [controller, filters, logFilters.status, search, searchPending]);
 
   // 统计面板可见时才拉取 /api/usage/stats；离开后停止后台重查。
   useEffect(() => {
@@ -404,6 +417,7 @@ export function UsageDashboard() {
   const filteredCount = view?.filteredCount ?? 0;
   const updating = viewSection.updating || recordsSection.updating || statsSection.updating;
   const hasData = view !== null;
+  const compactFilters = viewName === "logs" || viewName === "models" || viewName === "harnesses";
 
   const changeHarness = (next: HarnessFilter) => {
     setHarness(next);
@@ -418,7 +432,8 @@ export function UsageDashboard() {
     project !== "all" ||
     provider !== "all" ||
     model !== "all" ||
-    billing !== "all";
+    billing !== "all" ||
+    Boolean(search || logFilters.status);
   const clearFilters = () => {
     setRange("today");
     setCustomRange(null);
@@ -427,14 +442,14 @@ export function UsageDashboard() {
     setProvider("all");
     setModel("all");
     setBilling("all");
+    setLogFilters({});
     setMetric("tokens");
   };
   const changeView = (next: DashboardView) => {
     setView(next);
-    if (next === "logs") setTab("logs");
-    if (next === "models") setTab("models");
+    if (next === "logs" || next === "models" || next === "harnesses") window.scrollTo(0, 0);
+    if (next !== "logs") setLogFilters({});
     if (next === "projects") setTab("projects");
-    if (next === "harnesses") setTab("harnesses");
     if (next === "overview") setTab("models");
   };
   const syncLabel = useMemo(() => {
@@ -446,11 +461,20 @@ export function UsageDashboard() {
 
   const exportCsv = () => {
     const link = document.createElement("a");
-    link.href = `/api/usage/export?${usageQuerySearch(filters)}`;
+    link.href = `/api/usage/export?${usageQuerySearch({ ...filters, ...logFilters })}`;
     link.rel = "noopener";
     document.documentElement.appendChild(link);
     link.click();
     link.remove();
+  };
+  const logPageProps: LogPageProps = {
+    records: recordsSection.data,
+    recordsLoading: searchPending || recordsSection.loading || recordsSection.updating,
+    page: controller.getPage(),
+    pageSize: controller.getPageSize(),
+    onPageChange: (page) => controller.setPage(page),
+    onPageSizeChange: (pageSize) => controller.setPageSize(pageSize),
+    onExport: exportCsv,
   };
 
   return (
@@ -481,7 +505,7 @@ export function UsageDashboard() {
               <ChartColumn className="size-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="truncate text-[17px] font-semibold tracking-tight">{viewTitles[viewName].title}</h1>
+              <h1 className={cn("truncate text-[17px] font-semibold tracking-tight", compactFilters && "max-sm:whitespace-normal max-sm:text-sm")}>{viewTitles[viewName].title}</h1>
               <p className="mt-1 hidden text-[11px] text-muted-foreground sm:block">
                 {viewTitles[viewName].subtitle}
               </p>
@@ -544,14 +568,19 @@ export function UsageDashboard() {
             <KcodeConfigView onOpenPresets={() => changeView("presets")} />
           ) : (
           <>
-          <HarnessSwitcher
-            value={harness}
-            sources={view?.sources ?? []}
-            loading={!view}
-            onChange={changeHarness}
-          />
+          {!compactFilters && (
+            <HarnessSwitcher
+              value={harness}
+              sources={view?.sources ?? []}
+              loading={!view}
+              onChange={changeHarness}
+            />
+          )}
 
-          <div className="mb-5 flex flex-wrap items-center gap-2">
+          <div className={cn(
+            "mb-5 flex flex-wrap items-center gap-2",
+            compactFilters && "max-sm:grid max-sm:grid-cols-2 max-sm:[&>button]:w-full max-sm:[&>button]:max-w-none max-sm:[&>div]:col-span-full max-xl:[&>button]:min-w-0 sm:max-xl:[&>button]:grow",
+          )}>
             {viewName !== "stats" && (
               <>
                 <Select
@@ -594,6 +623,10 @@ export function UsageDashboard() {
               </>
             )}
 
+            {compactFilters && (
+              <HarnessSelect value={harness} sources={view?.sources ?? []} loading={!view} onChange={changeHarness} />
+            )}
+
             <Select value={project} onValueChange={(value) => setProject(value ?? "all")}>
               <SelectTrigger className="h-9 min-w-[130px] max-w-[190px] border-border bg-card text-xs" aria-label="项目筛选">
                 <SelectValue placeholder="全部项目">{project === "all" ? "全部项目" : project}</SelectValue>
@@ -613,7 +646,7 @@ export function UsageDashboard() {
                 setModel("all");
               }}
             >
-              <SelectTrigger className="h-9 min-w-[132px] border-border bg-card text-xs" aria-label="供应商筛选">
+              <SelectTrigger className={cn("h-9 min-w-[132px] border-border bg-card text-xs", compactFilters && "max-w-[190px]")} aria-label="供应商筛选">
                 <SelectValue placeholder="全部供应商">{provider === "all" ? "全部供应商" : provider}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -680,7 +713,7 @@ export function UsageDashboard() {
                 {harnessSyncing.includes(harness) ? "正在同步" : `仅同步 ${getHarnessLabel(harness)}`}
               </Button>
             )}
-            <div className="ml-auto hidden items-center gap-1.5 text-[11px] text-muted-foreground xl:flex">
+            <div className={cn("ml-auto hidden items-center gap-1.5 text-[11px] text-muted-foreground", compactFilters ? "2xl:flex" : "xl:flex")}>
               {updating && <RefreshCw className="size-3 animate-spin" />}
               {filteredCount.toLocaleString("zh-CN")} 条本地记录
             </div>
@@ -867,19 +900,39 @@ export function UsageDashboard() {
                 <Skeleton key={index} className="mt-3 h-12 w-full" />
               ))}
             </div>
+          ) : view?.snapshotAvailable && viewName === "logs" ? (
+            <RequestLogView
+              {...logPageProps}
+              summary={summary}
+              trend={trend}
+              filters={logFilters}
+              onChange={setLogFilters}
+            />
+          ) : view?.snapshotAvailable && viewName === "models" ? (
+            <ModelAnalysisView
+              groups={view.groups.model}
+              onExport={exportCsv}
+              onLogs={(key) => {
+                setModel(key);
+                changeView("logs");
+              }}
+            />
+          ) : view?.snapshotAvailable && viewName === "harnesses" ? (
+            <HarnessComparisonView
+              groups={view.groups.harness}
+              onExport={exportCsv}
+              onLogs={(id) => {
+                setHarness(id);
+                changeView("logs");
+              }}
+            />
           ) : hasData && view.snapshotAvailable ? (
             <UsageTables
+              {...logPageProps}
               groups={view.groups}
-              records={recordsSection.data}
-              recordsLoading={recordsSection.loading || recordsSection.updating}
-              page={controller.getPage()}
-              pageSize={controller.getPageSize()}
-              onPageChange={(page) => controller.setPage(page)}
-              onPageSizeChange={(pageSize) => controller.setPageSize(pageSize)}
               tab={tab}
               onTabChange={setTab}
               filteredCount={filteredCount}
-              onExport={exportCsv}
               updating={updating}
             />
           ) : (

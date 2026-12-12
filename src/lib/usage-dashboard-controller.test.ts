@@ -372,6 +372,17 @@ describe("UsageDashboardController", () => {
     await flushPromises();
     expect(controller.getPage()).toBe(0);
     expect(fetchRecords).toHaveBeenLastCalledWith(SEVEN_DAYS, 0, 10);
+
+    // 日志内筛选只重查列表，清除筛选时重置页码，保留时段汇总。
+    const viewCalls = fetchView.mock.calls.length;
+    const search = { search: "abc", status: "error" } as const;
+    controller.setFilters(SEVEN_DAYS, search);
+    controller.setPage(1);
+    expect(fetchRecords).toHaveBeenLastCalledWith({ ...SEVEN_DAYS, ...search }, 1, 10);
+    controller.setFilters(SEVEN_DAYS);
+    await flushPromises();
+    expect(fetchRecords).toHaveBeenLastCalledWith(SEVEN_DAYS, 0, 10);
+    expect(fetchView).toHaveBeenCalledTimes(viewCalls);
     controller.stop();
   });
 

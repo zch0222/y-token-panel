@@ -140,6 +140,14 @@ export interface UsageQueryFilters {
   billing: BillingFilter;
 }
 
+/** 日志表内的检索仅作用于分页和导出，保留上方整个时间范围的统计。 */
+export interface LogFilters {
+  status?: UsageRecord["status"];
+  search?: string;
+}
+
+export type UsageRecordFilters = UsageQueryFilters & LogFilters;
+
 export const DEFAULT_USAGE_FILTERS: UsageQueryFilters = {
   range: "today",
   harness: "all",

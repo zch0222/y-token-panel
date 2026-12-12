@@ -137,17 +137,17 @@ export function EmptyRow({
   );
 }
 
-const SPEED_HELP =
+export const SPEED_HELP =
   "汇总速度 = Σ输出 Tokens ÷ Σ耗时（只统计输出 ≥ 200 且耗时 ≥ 1s 的请求）。CodeBuddy 等会话日志没有精确计时，耗时按时间戳估算且含首字等待，结果偏低，仅作参考；ZCode 与 Antigravity 记录的是精确请求耗时（同样含首字等待，Antigravity 为原生库的首字等待 + 流式时长）。";
 
 const REQUEST_SPEED_HELP =
   "速度 = 输出 Tokens ÷ 耗时（含首字等待）。仅输出 ≥ 200 且耗时 ≥ 1s 的请求展示；Antigravity 使用原生库的精确耗时。";
 
-const FIRST_TOKEN_HELP =
+export const FIRST_TOKEN_HELP =
   "首字时间（TTFT）= 请求发出到上游开始输出的等待。ZCode / KCode / Antigravity / DSH 是各自本地记录的原生计时；Claude Code 只有回复以思考块开头时才能按 thinkingDurationMs 推出，Codex 只有新版日志里带 started_at_ms 的输出项才能推出——带 ≈ 的按时间戳推算，起点是上一条日志写盘的时刻（含客户端组装请求的时间），系统性偏高。CodeBuddy / WorkBuddy / Qoder / Pi Desktop 的本地会话没有首字计时。分组行取中位数（不会被个别排队、冷启动的慢请求拉高）。";
 
 /** 分组行的首字：精确中位数优先，没有才回落估算中位数并带 ≈。 */
-function firstTokenCell(
+export function firstTokenCell(
   stat: Pick<GroupStat, "firstTokenMedianMs" | "estFirstTokenMedianMs">,
 ): { text: string; estimated: boolean } | null {
   const precise = formatFirstTokenSeconds(stat.firstTokenMedianMs);
@@ -157,7 +157,7 @@ function firstTokenCell(
 }
 
 /** 单条请求的首字；Claude / Codex 按时间戳推算，展示带 ≈。 */
-function requestFirstTokenCell(record: UsageRecord): string | null {
+export function requestFirstTokenCell(record: UsageRecord): string | null {
   const value = formatFirstTokenSeconds(record.firstTokenMs);
   if (value === null) return null;
   return PRECISE_FIRST_TOKEN_HARNESSES.has(record.harness) ? value : `≈ ${value}`;
@@ -329,7 +329,6 @@ function RequestTable({
   onPageSizeChange: (pageSize: number) => void;
   onSelect: (record: UsageRecord) => void;
 }) {
-  const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const rows = records;
 
   return (
@@ -452,51 +451,71 @@ function RequestTable({
           )}
         </TableBody>
       </Table>
-      <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-t border-border/70 px-3 py-2 text-xs text-muted-foreground sm:px-5">
-        <span>共 {total.toLocaleString("zh-CN")} 条请求</span>
-        <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-4">
-          <Select
-            value={String(pageSize)}
-            onValueChange={(value) => {
-              if (value !== null) onPageSizeChange(Number(value));
-            }}
+      <RequestPagination
+        total={total}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={onPageChange}
+        onPageSizeChange={onPageSizeChange}
+      />
+    </div>
+  );
+}
+
+export type LogPageProps = Pick<
+  UsageTablesProps,
+  "records" | "recordsLoading" | "page" | "pageSize" | "onPageChange" | "onPageSizeChange" | "onExport"
+>;
+
+export function RequestPagination({
+  total, page, pageSize, onPageChange, onPageSizeChange,
+}: Pick<LogPageProps, "page" | "pageSize" | "onPageChange" | "onPageSizeChange"> & { total: number }) {
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  return (
+    <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-t border-border/70 px-3 py-2 text-xs text-muted-foreground sm:px-5">
+      <span>共 {total.toLocaleString("zh-CN")} 条请求</span>
+      <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-4">
+        <Select
+          value={String(pageSize)}
+          onValueChange={(value) => {
+            if (value !== null) onPageSizeChange(Number(value));
+          }}
+        >
+          <SelectTrigger size="sm" className="border-border/70 text-xs" aria-label="每页条数">
+            <SelectValue>{`${pageSize} 条/页`}</SelectValue>
+          </SelectTrigger>
+          <SelectContent side="top" align="end">
+            {RECORDS_PAGE_SIZE_OPTIONS.map((option) => (
+              <SelectItem key={option} value={String(option)} className="text-xs">
+                {option} 条/页
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="上一页"
+            disabled={page === 0}
+            onClick={() => onPageChange(Math.max(0, page - 1))}
           >
-            <SelectTrigger size="sm" className="border-border/70 text-xs" aria-label="每页条数">
-              <SelectValue>{`${pageSize} 条/页`}</SelectValue>
-            </SelectTrigger>
-            <SelectContent side="top" align="end">
-              {RECORDS_PAGE_SIZE_OPTIONS.map((option) => (
-                <SelectItem key={option} value={String(option)} className="text-xs">
-                  {option} 条/页
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="上一页"
-              disabled={page === 0}
-              onClick={() => onPageChange(Math.max(0, page - 1))}
-            >
-              <ChevronLeft />
-            </Button>
-            <span className="min-w-16 text-center tabular-nums">
-              {page + 1} / {pageCount}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="下一页"
-              disabled={page >= pageCount - 1}
-              onClick={() => onPageChange(Math.min(pageCount - 1, page + 1))}
-            >
-              <ChevronRight />
-            </Button>
-          </div>
+            <ChevronLeft />
+          </Button>
+          <span className="min-w-16 text-center tabular-nums">
+            {page + 1} / {pageCount}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="下一页"
+            disabled={page >= pageCount - 1}
+            onClick={() => onPageChange(Math.min(pageCount - 1, page + 1))}
+          >
+            <ChevronRight />
+          </Button>
         </div>
       </div>
     </div>
@@ -526,44 +545,7 @@ export function UsageTables({
   onExport,
   updating,
 }: UsageTablesProps) {
-  // 详情按 (harness, record_id) 查询；先用行内数据乐观展示，返回后替换。
-  const [detail, setDetail] = useState<UsageRecord | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const detailRequest = useRef<AbortController | null>(null);
-
-  useEffect(() => () => detailRequest.current?.abort(), []);
-
-  const closeDetail = () => {
-    detailRequest.current?.abort();
-    detailRequest.current = null;
-    setDetail(null);
-    setDetailLoading(false);
-  };
-
-  const selectRecord = (record: UsageRecord) => {
-    // 快速切换行时只接受最后一次请求，避免慢响应覆盖用户正在查看的详情。
-    detailRequest.current?.abort();
-    const request = new AbortController();
-    detailRequest.current = request;
-    setDetail(record);
-    setDetailLoading(true);
-    const search = new URLSearchParams({
-      harness: record.harness,
-      recordId: record.id,
-    });
-    fetch(`/api/usage/records/detail?${search}`, { cache: "no-store", signal: request.signal })
-      .then(async (response) => (response.ok ? ((await response.json()) as UsageRecord) : null))
-      .then((fresh) => {
-        if (fresh && !request.signal.aborted) setDetail(fresh);
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (detailRequest.current === request) {
-          detailRequest.current = null;
-          setDetailLoading(false);
-        }
-      });
-  };
+  const { selectRecord, detailDialog } = useRequestDetail();
 
   const emptyGroups: UsageGroups = {
     harness: [],
@@ -669,117 +651,163 @@ export function UsageTables({
         {tab === "projects" && <GroupTable stats={resolved.project} dimension="projects" />}
       </div>
 
-      <Dialog open={detail !== null} onOpenChange={(open) => !open && closeDetail()}>
-        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-[560px]">
-          {detail && (
-            <>
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2.5 pr-6">
-                  <ProviderMark name={detail.provider} />
-                  <span className="font-mono text-sm">{detail.model}</span>
-                </DialogTitle>
-                <DialogDescription>
-                  {formatTime(detail.timestamp)} · {getHarnessLabel(detail.harness)} · {detail.project}
-                  {detailLoading ? " · 正在按 ID 查询详情…" : ""}
-                </DialogDescription>
-              </DialogHeader>
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                <DetailItem
-                  label="输入 Tokens"
-                  value={detail.hasTokenUsage ? detail.inputTokens.toLocaleString("zh-CN") : "未上报"}
-                />
-                <DetailItem
-                  label="输出 Tokens"
-                  value={detail.hasTokenUsage ? detail.outputTokens.toLocaleString("zh-CN") : "未上报"}
-                />
-                <DetailItem
-                  label="总 Tokens"
-                  value={detail.hasTokenUsage ? detail.totalTokens.toLocaleString("zh-CN") : "未上报"}
-                />
-                <DetailItem
-                  label="估算价格"
-                  value={
-                    detail.totalCostUsd === undefined
-                      ? detail.hasTokenUsage
-                        ? "未定价"
-                        : "—"
-                      : `${formatUsdCost(detail.totalCostUsd, true)}${detail.pricingModel ? `（${detail.pricingModel}）` : ""}`
-                  }
-                />
-                <DetailItem
-                  label="缓存读取"
-                  value={detail.hasTokenUsage ? detail.cacheReadTokens.toLocaleString("zh-CN") : "未上报"}
-                />
-                <DetailItem
-                  label="缓存写入"
-                  value={detail.hasTokenUsage ? detail.cacheCreationTokens.toLocaleString("zh-CN") : "未上报"}
-                />
-                <DetailItem label="计费 Credits" value={formatCredits(detail.credits, detail.hasCredit)} />
-                {detail.estimatedDurationMs !== undefined && (
-                  <DetailItem
-                    label={detail.harness === "antigravity" ? "耗时" : "估算耗时"}
-                    value={`${(detail.estimatedDurationMs / 1000).toFixed(1)} s`}
-                  />
-                )}
-                {detail.estimatedDurationMs !== undefined && (
-                  <DetailItem
-                    label={detail.harness === "antigravity" ? "速度" : "估算速度"}
-                    value={
-                      formatEstimatedTokensPerSecond(detail) == null
-                        ? "—（未达速度门槛）"
-                        : `${detail.harness === "antigravity" ? "" : "≈ "}${formatEstimatedTokensPerSecond(detail)} tok/s`
-                    }
-                  />
-                )}
-                {detail.firstTokenMs !== undefined && (
-                  <DetailItem
-                    label="首字时间"
-                    value={
-                      PRECISE_FIRST_TOKEN_HARNESSES.has(detail.harness)
-                        ? formatFirstTokenSeconds(detail.firstTokenMs) ?? "—"
-                        : `≈ ${formatFirstTokenSeconds(detail.firstTokenMs) ?? "—"}`
-                    }
-                  />
-                )}
-              </div>
-              <div className="space-y-2.5">
-                {detail.billable !== undefined && (
-                  <DetailItem label="计费状态" value={detail.billable ? "计费" : "不计费"} />
-                )}
-                {detail.billable === false && detail.reportedCredits !== undefined && (
-                  <DetailItem
-                    label="服务端报告 Credits"
-                    value={`${formatCredits(detail.reportedCredits)}（未扣费）`}
-                  />
-                )}
-                {detail.contextUsageRatio !== undefined && (
-                  <DetailItem
-                    label="请求时上下文占用"
-                    value={formatPercent(detail.contextUsageRatio)}
-                  />
-                )}
-                <DetailItem label="会话 ID" value={detail.sessionId} mono />
-                <DetailItem label="请求 ID" value={detail.requestId} mono />
-              </div>
-              <p className="text-xs leading-5 text-muted-foreground">
-                {detail.hasTokenUsage
-                  ? detail.inputTokenSemantics === "fresh"
-                    ? "输入 Tokens 不包含缓存读写；总 Tokens 已合并输入、输出与缓存读写。"
-                    : "输入 Tokens 已包含缓存读取；总 Tokens 采用原始 total_tokens，不重复累计。"
-                  : "该 Harness 的本地记录未提供有效 Token 数值，仅展示 Credits 与请求信息。"}
-                {detail.estimatedDurationMs !== undefined &&
-                  (detail.harness === "antigravity"
-                    ? " 耗时取自 Antigravity 原生会话库（首字等待 + 流式时长，含首字），速度 = 输出 Tokens ÷ 耗时；仅统计输出 ≥ 200 Tokens 且耗时 ≥ 1s 的请求。"
-                    : " 速度与耗时为估算值：按会话时间戳推算（消息完成时刻 − 请求起点），含首字等待，仅统计输出 ≥ 200 Tokens 且耗时 ≥ 1s 的请求。")}
-                {detail.firstTokenMs !== undefined &&
-                  (PRECISE_FIRST_TOKEN_HARNESSES.has(detail.harness)
-                    ? " 首字时间为该 Harness 的原生计时。"
-                    : " 首字时间按会话时间戳推算，起点含客户端组装请求的时间，系统性偏高。")}
-              </p>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+      {detailDialog}
     </section>
   );
+}
+
+export function useRequestDetail() {
+  // 详情按 (harness, record_id) 查询；先用行内数据乐观展示，返回后替换。
+  const [detail, setDetail] = useState<UsageRecord | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const detailRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => () => detailRequest.current?.abort(), []);
+
+  const closeDetail = () => {
+    detailRequest.current?.abort();
+    detailRequest.current = null;
+    setDetail(null);
+    setDetailLoading(false);
+  };
+
+  const selectRecord = (record: UsageRecord) => {
+    // 快速切换行时只接受最后一次请求，避免慢响应覆盖用户正在查看的详情。
+    detailRequest.current?.abort();
+    const request = new AbortController();
+    detailRequest.current = request;
+    setDetail(record);
+    setDetailLoading(true);
+    const search = new URLSearchParams({
+      harness: record.harness,
+      recordId: record.id,
+    });
+    fetch(`/api/usage/records/detail?${search}`, { cache: "no-store", signal: request.signal })
+      .then(async (response) => (response.ok ? ((await response.json()) as UsageRecord) : null))
+      .then((fresh) => {
+        if (fresh && !request.signal.aborted) setDetail(fresh);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (detailRequest.current === request) {
+          detailRequest.current = null;
+          setDetailLoading(false);
+        }
+      });
+  };
+
+  const detailDialog = (
+    <Dialog open={detail !== null} onOpenChange={(open) => !open && closeDetail()}>
+      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-[560px]">
+        {detail && (
+          <>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2.5 pr-6">
+                <ProviderMark name={detail.provider} />
+                <span className="break-all font-mono text-sm">{detail.model}</span>
+              </DialogTitle>
+              <DialogDescription className="break-all">
+                {formatTime(detail.timestamp)} · {getHarnessLabel(detail.harness)} · {detail.project}
+                {detailLoading ? " · 正在按 ID 查询详情…" : ""}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              <DetailItem
+                label="输入 Tokens"
+                value={detail.hasTokenUsage ? detail.inputTokens.toLocaleString("zh-CN") : "未上报"}
+              />
+              <DetailItem
+                label="输出 Tokens"
+                value={detail.hasTokenUsage ? detail.outputTokens.toLocaleString("zh-CN") : "未上报"}
+              />
+              <DetailItem
+                label="总 Tokens"
+                value={detail.hasTokenUsage ? detail.totalTokens.toLocaleString("zh-CN") : "未上报"}
+              />
+              <DetailItem
+                label="估算价格"
+                value={
+                  detail.totalCostUsd === undefined
+                    ? detail.hasTokenUsage
+                      ? "未定价"
+                      : "—"
+                    : `${formatUsdCost(detail.totalCostUsd, true)}${detail.pricingModel ? `（${detail.pricingModel}）` : ""}`
+                }
+              />
+              <DetailItem
+                label="缓存读取"
+                value={detail.hasTokenUsage ? detail.cacheReadTokens.toLocaleString("zh-CN") : "未上报"}
+              />
+              <DetailItem
+                label="缓存写入"
+                value={detail.hasTokenUsage ? detail.cacheCreationTokens.toLocaleString("zh-CN") : "未上报"}
+              />
+              <DetailItem label="计费 Credits" value={formatCredits(detail.credits, detail.hasCredit)} />
+              {detail.estimatedDurationMs !== undefined && (
+                <DetailItem
+                  label={detail.harness === "antigravity" ? "耗时" : "估算耗时"}
+                  value={`${(detail.estimatedDurationMs / 1000).toFixed(1)} s`}
+                />
+              )}
+              {detail.estimatedDurationMs !== undefined && (
+                <DetailItem
+                  label={detail.harness === "antigravity" ? "速度" : "估算速度"}
+                  value={
+                    formatEstimatedTokensPerSecond(detail) == null
+                      ? "—（未达速度门槛）"
+                      : `${detail.harness === "antigravity" ? "" : "≈ "}${formatEstimatedTokensPerSecond(detail)} tok/s`
+                  }
+                />
+              )}
+              {detail.firstTokenMs !== undefined && (
+                <DetailItem
+                  label="首字时间"
+                  value={
+                    PRECISE_FIRST_TOKEN_HARNESSES.has(detail.harness)
+                      ? formatFirstTokenSeconds(detail.firstTokenMs) ?? "—"
+                      : `≈ ${formatFirstTokenSeconds(detail.firstTokenMs) ?? "—"}`
+                  }
+                />
+              )}
+            </div>
+            <div className="space-y-2.5">
+              {detail.billable !== undefined && (
+                <DetailItem label="计费状态" value={detail.billable ? "计费" : "不计费"} />
+              )}
+              {detail.billable === false && detail.reportedCredits !== undefined && (
+                <DetailItem
+                  label="服务端报告 Credits"
+                  value={`${formatCredits(detail.reportedCredits)}（未扣费）`}
+                />
+              )}
+              {detail.contextUsageRatio !== undefined && (
+                <DetailItem
+                  label="请求时上下文占用"
+                  value={formatPercent(detail.contextUsageRatio)}
+                />
+              )}
+              <DetailItem label="会话 ID" value={detail.sessionId} mono />
+              <DetailItem label="请求 ID" value={detail.requestId} mono />
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground">
+              {detail.hasTokenUsage
+                ? detail.inputTokenSemantics === "fresh"
+                  ? "输入 Tokens 不包含缓存读写；总 Tokens 已合并输入、输出与缓存读写。"
+                  : "输入 Tokens 已包含缓存读取；总 Tokens 采用原始 total_tokens，不重复累计。"
+                : "该 Harness 的本地记录未提供有效 Token 数值，仅展示 Credits 与请求信息。"}
+              {detail.estimatedDurationMs !== undefined &&
+                (detail.harness === "antigravity"
+                  ? " 耗时取自 Antigravity 原生会话库（首字等待 + 流式时长，含首字），速度 = 输出 Tokens ÷ 耗时；仅统计输出 ≥ 200 Tokens 且耗时 ≥ 1s 的请求。"
+                  : " 速度与耗时为估算值：按会话时间戳推算（消息完成时刻 − 请求起点），含首字等待，仅统计输出 ≥ 200 Tokens 且耗时 ≥ 1s 的请求。")}
+              {detail.firstTokenMs !== undefined &&
+                (PRECISE_FIRST_TOKEN_HARNESSES.has(detail.harness)
+                  ? " 首字时间为该 Harness 的原生计时。"
+                  : " 首字时间按会话时间戳推算，起点含客户端组装请求的时间，系统性偏高。")}
+            </p>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+  return { selectRecord, detailDialog };
 }

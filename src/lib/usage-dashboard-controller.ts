@@ -5,7 +5,9 @@ import {
 import {
   DEFAULT_USAGE_FILTERS,
   type HarnessId,
+  type LogFilters,
   type UsageQueryFilters,
+  type UsageRecordFilters,
   type UsageRecordsPage,
   type UsageStatsView,
   type UsageSyncResult,
@@ -44,7 +46,7 @@ export interface UsageDashboardDeps {
   /** 服务端聚合视图查询（/api/usage/query）。 */
   fetchView: (filters: UsageQueryFilters) => Promise<UsageView>;
   /** 请求日志分页查询（/api/usage/records）。 */
-  fetchRecords: (filters: UsageQueryFilters, page: number, pageSize: number) => Promise<UsageRecordsPage>;
+  fetchRecords: (filters: UsageRecordFilters, page: number, pageSize: number) => Promise<UsageRecordsPage>;
   /** 统计面板聚合查询（/api/usage/stats）；缺省时统计段保持空。 */
   fetchStats?: (filters: UsageQueryFilters) => Promise<UsageStatsView>;
   /** 触发一次本地同步；返回小结果（revision 等），不携带全部记录。带 harness 时只同步该来源。 */
@@ -108,6 +110,7 @@ export class UsageDashboardController {
   private readonly listeners = new Set<(state: UsageDashboardState) => void>();
 
   private filters: UsageQueryFilters = DEFAULT_USAGE_FILTERS;
+  private logFilters: LogFilters = {};
   private page = 0;
   private viewGeneration = 0;
   private recordsGeneration = 0;
@@ -135,6 +138,8 @@ export class UsageDashboardController {
   getState = (): UsageDashboardState => this.state;
 
   getFilters = (): UsageQueryFilters => this.filters;
+
+  getLogFilters = (): LogFilters => this.logFilters;
 
   getPage = (): number => this.page;
 
@@ -207,13 +212,15 @@ export class UsageDashboardController {
     return promise;
   };
 
-  setFilters = (filters: UsageQueryFilters): void => {
-    if (sameFilters(filters, this.filters)) return;
+  setFilters = (filters: UsageQueryFilters, logFilters: LogFilters = {}): void => {
+    const changed = !sameFilters(filters, this.filters);
+    if (!changed && logFilters.status === this.logFilters.status && logFilters.search === this.logFilters.search) return;
     this.filters = filters;
+    this.logFilters = logFilters;
     this.page = 0;
-    this.fetchView();
+    if (changed) this.fetchView();
     this.fetchRecords();
-    this.fetchStats();
+    if (changed) this.fetchStats();
   };
 
   /** 统计视图开关；启用时立即拉取（数据保留，切走后后台重查停止）。 */
@@ -327,7 +334,7 @@ export class UsageDashboardController {
 
   private fetchRecords(): void {
     const generation = ++this.recordsGeneration;
-    const filters = this.filters;
+    const filters = { ...this.filters, ...this.logFilters };
     const page = this.page;
     const hasData = this.state.records.data !== null;
     this.patchState({

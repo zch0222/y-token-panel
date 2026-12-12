@@ -2,7 +2,9 @@
 
 import { Bird, Bot, Briefcase, Cpu, Layers, Moon, Orbit, Pi, Sparkles, SquareTerminal, Telescope, Waves, Zap, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
+  getHarnessLabel,
   HARNESS_OPTIONS,
   type HarnessFilter,
   type HarnessId,
@@ -49,6 +51,46 @@ const iconStyles: Record<"all" | HarnessId, string> = {
   devin: "bg-indigo-500/12 text-indigo-400",
   stepcode: "bg-slate-500/12 text-slate-400",
 };
+
+export function HarnessIcon({ id, className }: { id: HarnessFilter; className?: string }) {
+  const Icon = icons[id];
+  return (
+    <span className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-lg", iconStyles[id], className)}>
+      <Icon className="size-4" strokeWidth={1.9} />
+    </span>
+  );
+}
+
+export function HarnessSelect({ value, sources, onChange, loading }: HarnessSwitcherProps) {
+  return (
+    <Select value={value} onValueChange={(next) => onChange(next ?? "all")}>
+      <SelectTrigger aria-label="Harness 筛选" className="min-w-[144px] max-w-[218px] border-border bg-card text-xs">
+        <HarnessIcon id={value} className="size-4 bg-transparent" />
+        <SelectValue>{value === "all" ? "全部 Harness" : getHarnessLabel(value)}</SelectValue>
+      </SelectTrigger>
+      <SelectContent align="start" alignItemWithTrigger={false} className="w-72">
+        <SelectItem value="all" className="text-xs">
+          <HarnessIcon id="all" className="size-6" /> 全部 Harness
+          <span className="ml-auto text-muted-foreground">
+            {loading ? "…" : `${sources.filter((source) => source.sourceAvailable).length}/${HARNESS_OPTIONS.length} 可用`}
+          </span>
+        </SelectItem>
+        {HARNESS_OPTIONS.map(({ id, label }) => {
+          const source = sources.find((item) => item.harness === id);
+          return (
+            <SelectItem key={id} value={id} className="text-xs">
+              <HarnessIcon id={id} className="size-6" />
+              {label}
+              <span className="ml-auto text-muted-foreground tabular-nums">
+                {loading ? "…" : source?.sourceAvailable ? source.recordCount.toLocaleString("zh-CN") : "未连接"}
+              </span>
+            </SelectItem>
+          );
+        })}
+      </SelectContent>
+    </Select>
+  );
+}
 
 export function HarnessSwitcher({
   value,

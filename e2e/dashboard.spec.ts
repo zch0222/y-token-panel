@@ -91,16 +91,24 @@ test("桌面端核心用量流程：筛选、图表、分页、详情、导出�
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  const logsTab = page.getByRole("tab", { name: /请求日志/ });
-  await logsTab.focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("tab", { name: /Harness/ })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "usage-tab-harnesses");
-
+  await expect(page.getByRole("tablist", { name: "用量明细" })).toHaveCount(0);
+  await page.getByLabel("检索请求日志").fill("request-2");
+  await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/records" && url.searchParams.get("search") === "request-2")).toBe(true);
+  await page.getByRole("button", { name: "成功", exact: true }).click();
+  await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/records" && url.searchParams.get("status") === "success")).toBe(true);
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "导出 CSV" }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe("usage-e2e.csv");
+  expect(new URL(download.url()).searchParams.get("search")).toBe("request-2");
+  expect(new URL(download.url()).searchParams.get("status")).toBe("success");
+
+  await page.getByRole("button", { name: "用量概览", exact: true }).click();
+  const logsTab = page.getByRole("tab", { name: /请求日志/ });
+  await logsTab.click();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: /Harness/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "usage-tab-harnesses");
 
   await page.getByRole("button", { name: "切换到浅色模式" }).click();
   await expect(page.locator("html")).not.toHaveClass(/dark/);
@@ -139,9 +147,22 @@ test("移动端可进入所有主视图，标签与导出不会挤出屏幕", as
   await expect(page.getByRole("button", { name: "添加第一个供应商" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "打开主导航" }).click();
-  await page.getByRole("button", { name: "请求日志", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "请求日志" })).toBeVisible();
+  for (const name of ["请求日志", "模型分析", "Harness 对比", "用量概览"]) {
+    await page.getByRole("button", { name: "打开主导航" }).click();
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByRole("heading", { name: name === "用量概览" ? "用量统计" : name, exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBe(390);
+    if (name === "模型分析") {
+      await page.getByLabel("模型排名指标").click();
+      await page.getByRole("option", { name: "请求数", exact: true }).click();
+      await expect(page.locator("tbody tr").first()).toContainText("kimi-k3.1-pro");
+      await page.getByLabel("切换为升序").click();
+      await expect(page.locator("tbody tr").first()).toContainText("claude-sonnet-e2e");
+      const overflow = await page.locator('[data-slot="table-container"]').evaluate((node) => node.scrollWidth - node.clientWidth);
+      expect(overflow).toBe(0);
+    }
+  }
 
   const tabList = page.getByRole("tablist", { name: "用量明细" });
   const dimensions = await tabList.evaluate((node) => ({
@@ -159,6 +180,46 @@ test("移动端可进入所有主视图，标签与导出不会挤出屏幕", as
   expect(exportBounds).not.toBeNull();
   expect(exportBounds!.x).toBeGreaterThanOrEqual(0);
   expect(exportBounds!.x + exportBounds!.width).toBeLessThanOrEqual(390);
+});
+
+test("模型占比、排名和详情联动，查看日志会保留所选模型", async ({ page }) => {
+  const requests = await mockUsageApi(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "模型分析", exact: true }).click();
+  const profile = page.getByRole("region", { name: "模型详情" });
+  const first = page.locator("tbody tr").first();
+  await expect(profile).toContainText("claude-sonnet-e2e");
+  await expect(first).toContainText("claude-sonnet-e2e");
+  await page.getByRole("group", { name: "占比指标" }).getByRole("button", { name: "请求数" }).click();
+  await expect(first).toContainText("kimi-k3.1-pro");
+  await page.getByRole("columnheader", { name: "请求数" }).getByRole("button").click();
+  await expect(first).toContainText("claude-sonnet-e2e");
+  await page.locator("tbody tr").last().click();
+  await expect(profile).toContainText("kimi-k3.1-pro");
+  await profile.getByRole("button", { name: "查看日志" }).click();
+  await expect(page.getByRole("heading", { name: "请求日志" })).toBeVisible();
+  await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/records" && url.searchParams.get("model") === "kimi-k3.1-pro")).toBe(true);
+});
+
+test("Harness 对比支持交换、切换指标和按来源查看日志", async ({ page }) => {
+  const requests = await mockUsageApi(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Harness 对比", exact: true }).click();
+  const left = page.getByLabel("左侧 Harness");
+  const right = page.getByLabel("右侧 Harness");
+  await expect(left).toContainText("DeepSeek Harness");
+  await page.getByLabel("交换对比位置").click();
+  await expect(right).toContainText("DeepSeek Harness");
+  await expect(left).toContainText("Claude Code");
+  await left.click();
+  await page.getByRole("option", { name: "DeepSeek Harness" }).click();
+  await expect(right).toContainText("Claude Code");
+  const ranking = page.getByRole("region", { name: "Harness 排名" });
+  await ranking.getByRole("button", { name: "输出速度" }).click();
+  await expect(ranking.getByRole("listitem").first()).toContainText("60 tok/s");
+  await ranking.getByLabel("查看 Claude Code 日志").click();
+  await expect(page.getByLabel("Harness 筛选")).toContainText("Claude Code");
+  await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/records" && url.searchParams.get("harness") === "claude")).toBe(true);
 });
 
 test("统计面板按日历选日/月并以图表展示用量与模型排名", async ({ page }) => {
