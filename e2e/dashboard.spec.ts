@@ -26,6 +26,14 @@ test("桌面概览使用同范围数据，自定义时间只在应用后查询",
   await expect(sources).toContainText("Claude Code");
   await expect(sources).toContainText("12");
   await expect(sources).not.toContainText("1,300");
+  const harnessCards = page.getByRole("region", { name: "Harness 来源筛选" });
+  const dshCard = harnessCards.getByRole("button", { name: /DeepSeek Harness/ });
+  await expect(harnessCards.getByRole("button", { name: /CodeBuddy/ })).toBeEnabled();
+  await expect(dshCard).toContainText("13");
+  await dshCard.click();
+  await expect(dshCard).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/query" && url.searchParams.get("harness") === "dsh")).toBe(true);
+  await page.getByRole("button", { name: "重置", exact: true }).click();
 
   await page.getByLabel("趋势指标").click();
   await page.getByRole("option", { name: "请求数", exact: true }).click();
@@ -78,6 +86,12 @@ test("请求日志全量排序、分页、局部筛选、详情和导出共用�
   await page.getByRole("button", { name: "请求日志", exact: true }).click();
 
   await expect(page.getByRole("heading", { name: "请求日志" })).toBeVisible();
+  const harnessFilter = page.getByLabel("Harness 筛选");
+  await expect(harnessFilter).toContainText("全部 Harness");
+  await harnessFilter.click();
+  await expect(page.getByRole("option", { name: /^CodeBuddy/ })).toBeEnabled();
+  await expect(page.getByRole("option", { name: /DeepSeek Harness/ })).toContainText("13");
+  await page.keyboard.press("Escape");
   await expect(page.locator("tbody tr")).toHaveCount(20);
   await expect(page.getByRole("heading", { name: "日志结果 25 条" })).toBeVisible();
   await page.getByRole("button", { name: "下一页" }).click();

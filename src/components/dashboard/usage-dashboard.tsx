@@ -6,6 +6,7 @@ import { AnalysisView } from "@/components/dashboard/analysis-view";
 import { BalanceView } from "@/components/dashboard/balance-view";
 import { CloudAccountButton } from "@/components/dashboard/cloud-account";
 import { GlobalFilterBar } from "@/components/dashboard/global-filter-bar";
+import { HarnessSwitcher } from "@/components/dashboard/harness-switcher";
 import { KcodeConfigView } from "@/components/dashboard/kcode-config-view";
 import { ModelPresetsView } from "@/components/dashboard/model-presets-view";
 import { OverviewPage } from "@/components/dashboard/overview-page";
@@ -380,7 +381,8 @@ export function UsageDashboard() {
         <div className="mx-auto w-full max-w-[1600px] px-4 py-5 sm:px-6 sm:py-6">
           {viewName === "balance" ? <BalanceView /> : viewName === "pricing" ? <PricingView /> : viewName === "presets" ? <ModelPresetsView /> : viewName === "kcode" ? <KcodeConfigView onOpenPresets={() => navigate("presets")} /> : (
             <>
-              <GlobalFilterBar filters={filters} facets={view?.facets ?? { harnesses: [], projects: [], providers: [], models: [] }} sources={view?.sources ?? []} filteredCount={view?.summary.requests ?? 0} loading={!view} updating={updating} calendar={viewName === "calendar"} showCount={viewName !== "logs"} onChange={setFilters} onReset={resetFilters} />
+              {viewName === "overview" && <HarnessSwitcher value={filters.harness} sources={view?.sources ?? []} facets={view?.facets.harnesses ?? []} loading={!view} onChange={(harness) => setFilters({ ...filters, harness })} />}
+              <GlobalFilterBar filters={filters} facets={view?.facets ?? { harnesses: [], projects: [], providers: [], models: [] }} sources={view?.sources ?? []} filteredCount={view?.summary.requests ?? 0} loading={!view} updating={updating} calendar={viewName === "calendar"} showCount={viewName !== "logs"} showHarnessSelect={viewName !== "overview"} onChange={setFilters} onReset={resetFilters} />
               <div className="mb-4 flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
                 <span>{lastSyncedAt ? `上次同步 ${formatTime(lastSyncedAt)}` : "正在连接本地数据"}</span>
                 {updating && <span className="inline-flex items-center gap-1.5"><RefreshCw className="size-3 animate-spin" />更新中</span>}

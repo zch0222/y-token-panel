@@ -44,6 +44,7 @@ interface GlobalFilterBarProps {
   updating: boolean;
   calendar?: boolean;
   showCount?: boolean;
+  showHarnessSelect?: boolean;
   onChange: (filters: UsageQueryFilters) => void;
   onReset: () => void;
 }
@@ -130,6 +131,7 @@ export function GlobalFilterBar({
   updating,
   calendar = false,
   showCount = true,
+  showHarnessSelect = true,
   onChange,
   onReset,
 }: GlobalFilterBarProps) {
@@ -182,9 +184,9 @@ export function GlobalFilterBar({
             <span className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-xs font-medium">
               <CalendarDays className="size-4 text-primary" /> 全部历史 · 日历浏览
             </span>
-            <div className="hidden sm:block">
+            {showHarnessSelect && <div className="hidden sm:block">
               <HarnessSelect value={filters.harness} sources={sources} facets={facets.harnesses} loading={loading} onChange={(harness: HarnessFilter) => onChange({ ...filters, harness })} />
-            </div>
+            </div>}
           </>
         ) : (
           <>
@@ -208,9 +210,9 @@ export function GlobalFilterBar({
                 <DropdownMenuItem onClick={openCustom}>自定义时间段</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <div className="hidden sm:block">
+            {showHarnessSelect && <div className="hidden sm:block">
               <HarnessSelect value={filters.harness} sources={sources} facets={facets.harnesses} loading={loading} onChange={(harness: HarnessFilter) => onChange({ ...filters, harness })} />
-            </div>
+            </div>}
           </>
         )}
         <Button type="button" variant="outline" onClick={() => openDraft(false)} className="hidden h-9 rounded-lg border-border bg-card px-3 text-xs sm:inline-flex">
