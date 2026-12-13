@@ -29,6 +29,7 @@ export type ChartType = "bar" | "area";
 interface UsageChartProps {
   data: TrendPoint[];
   metric: MetricKey;
+  onMetricChange?: (metric: MetricKey) => void;
   granularity: TrendGranularity;
   chartType: ChartType;
   onChartTypeChange: (type: ChartType) => void;
@@ -39,6 +40,15 @@ const granularityLabels: Record<TrendGranularity, string> = {
   hour: "按小时",
   day: "按日期",
 };
+
+// 图例顺序与口径：成本/Credits 用品牌名，缓存命中率只在图例里出现（不占 KPI 卡位）。
+const metricLegend: Array<{ key: MetricKey; label: string }> = [
+  { key: "requests", label: "请求数" },
+  { key: "tokens", label: "Tokens" },
+  { key: "cost", label: "成本" },
+  { key: "credits", label: "Credits" },
+  { key: "cacheRate", label: "缓存命中率" },
+];
 
 const metricLabels: Record<MetricKey, string> = {
   cost: "估算成本",
@@ -69,16 +79,16 @@ function ChartTooltip({
   const point = payload[0].payload;
   const showUnbilled = metric === "credits" && point.unbilledCredits > 0;
   return (
-    <div className="min-w-[168px] rounded-lg border border-border bg-popover px-3.5 py-3 shadow-xl">
+    <div className="min-w-[168px] rounded-lg border border-border bg-popover px-3.5 py-3 shadow-[0_8px_24px_rgb(0_0_0/0.12)]">
       <div className="mb-2 text-xs text-muted-foreground">{point.fullLabel}</div>
       <div className="flex items-center gap-2 text-sm font-medium">
-        <span className="size-2 rounded-[2px] bg-primary" />
+        <span className="size-2 rounded-[2px] bg-[var(--chart-1)]" />
         <span>{metric === "credits" ? "计费 Credits" : metric === "cost" ? "估算成本（USD）" : metricLabels[metric]}</span>
         <span className="ml-auto pl-4 tabular-nums">{formatMetric(point[metric], metric)}</span>
       </div>
       {showUnbilled && (
         <div className="mt-1.5 flex items-center gap-2 text-sm text-muted-foreground">
-          <span className="size-2 rounded-[2px] bg-primary/30" />
+          <span className="size-2 rounded-[2px] bg-[var(--chart-1)] opacity-35" />
           <span>未计费</span>
           <span className="ml-auto pl-4 tabular-nums">{formatMetric(point.unbilledCredits, metric)}</span>
         </div>
@@ -90,6 +100,7 @@ function ChartTooltip({
 export function UsageChart({
   data,
   metric,
+  onMetricChange,
   granularity,
   chartType,
   onChartTypeChange,
@@ -130,26 +141,27 @@ export function UsageChart({
   );
 
   return (
-    <div className="border-t border-border/70 px-4 pb-3 pt-4 sm:px-5">
-      <div className="mb-1 flex items-center justify-between px-1">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground/80">{metricLabels[metric]}</span>
-          <span>·</span>
-          <span>{granularityLabels[granularity]}</span>
-          {showUnbilled && (
-            <span className="ml-2 flex items-center gap-3">
-              <span className="flex items-center gap-1.5">
-                <span className="size-2 rounded-[2px] bg-primary" />
-                计费
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="size-2 rounded-[2px] bg-primary/30" />
-                未计费
-              </span>
-            </span>
-          )}
-        </div>
-        <div className="flex items-center rounded-md border border-border/80 p-0.5">
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border/70 px-4 py-3 sm:px-5">
+        <h2 className="text-[15px] font-semibold">用量趋势 · {granularityLabels[granularity]}</h2>
+        <div className="flex items-center gap-1">
+          {metricLegend.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              aria-pressed={metric === item.key}
+              onClick={() => onMetricChange?.(item.key)}
+              className={cn(
+                "h-7 rounded-full px-2.5 text-xs transition-colors",
+                metric === item.key
+                  ? "bg-accent font-medium text-accent-foreground"
+                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+          <span className="mx-1.5 h-4 w-px bg-border" aria-hidden="true" />
           <Button
             type="button"
             variant="ghost"
@@ -174,69 +186,84 @@ export function UsageChart({
           </Button>
         </div>
       </div>
-      <div className="h-[248px] w-full">
-        <ResponsiveContainer width="100%" height="100%">
-          {chartType === "bar" ? (
-            <BarChart data={data} margin={{ top: 18, right: 4, left: 0, bottom: 0 }}>
-              {sharedAxes}
-              <Bar
-                dataKey={metric}
-                stackId="value"
-                fill="var(--primary)"
-                radius={showUnbilled ? [0, 0, 2, 2] : [5, 5, 2, 2]}
-                maxBarSize={40}
-                animationDuration={450}
-              />
-              {showUnbilled && (
+
+      <div className="px-4 pb-3 pt-4 sm:px-5">
+        {showUnbilled && (
+          <div className="mb-1 flex items-center gap-3 px-1 text-xs text-muted-foreground">
+            <span className="flex items-center gap-1.5">
+              <span className="size-2 rounded-[2px] bg-[var(--chart-1)]" />
+              计费
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="size-2 rounded-[2px] bg-[var(--chart-1)] opacity-35" />
+              未计费
+            </span>
+          </div>
+        )}
+        <div className="h-[248px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            {chartType === "bar" ? (
+              <BarChart data={data} margin={{ top: 18, right: 4, left: 0, bottom: 0 }}>
+                {sharedAxes}
                 <Bar
-                  dataKey="unbilledCredits"
+                  dataKey={metric}
                   stackId="value"
-                  fill="var(--primary)"
-                  fillOpacity={0.3}
-                  radius={[5, 5, 0, 0]}
+                  fill="var(--chart-1)"
+                  radius={showUnbilled ? [0, 0, 2, 2] : [5, 5, 2, 2]}
                   maxBarSize={40}
                   animationDuration={450}
                 />
-              )}
-            </BarChart>
-          ) : (
-            <AreaChart data={data} margin={{ top: 18, right: 4, left: 0, bottom: 0 }}>
-              <defs>
-                <linearGradient id="usage-area" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--primary)" stopOpacity={0.42} />
-                  <stop offset="95%" stopColor="var(--primary)" stopOpacity={0.02} />
-                </linearGradient>
-              </defs>
-              {sharedAxes}
-              <Area
-                type="monotone"
-                dataKey={metric}
-                stackId="value"
-                stroke="var(--primary)"
-                strokeWidth={2.2}
-                fill="url(#usage-area)"
-                activeDot={{ r: 4, strokeWidth: 2, fill: "var(--card)" }}
-                animationDuration={450}
-              />
-              {showUnbilled && (
+                {showUnbilled && (
+                  <Bar
+                    dataKey="unbilledCredits"
+                    stackId="value"
+                    fill="var(--chart-1)"
+                    fillOpacity={0.3}
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={40}
+                    animationDuration={450}
+                  />
+                )}
+              </BarChart>
+            ) : (
+              <AreaChart data={data} margin={{ top: 18, right: 4, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="usage-area" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--chart-1)" stopOpacity={0.42} />
+                    <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                {sharedAxes}
                 <Area
                   type="monotone"
-                  dataKey="unbilledCredits"
+                  dataKey={metric}
                   stackId="value"
-                  stroke="var(--primary)"
-                  strokeOpacity={0.45}
-                  strokeDasharray="4 3"
-                  strokeWidth={1.6}
-                  fill="var(--primary)"
-                  fillOpacity={0.1}
-                  activeDot={false}
+                  stroke="var(--chart-1)"
+                  strokeWidth={2.2}
+                  fill="url(#usage-area)"
+                  activeDot={{ r: 4, strokeWidth: 2, fill: "var(--card)" }}
                   animationDuration={450}
                 />
-              )}
-            </AreaChart>
-          )}
-        </ResponsiveContainer>
+                {showUnbilled && (
+                  <Area
+                    type="monotone"
+                    dataKey="unbilledCredits"
+                    stackId="value"
+                    stroke="var(--chart-1)"
+                    strokeOpacity={0.45}
+                    strokeDasharray="4 3"
+                    strokeWidth={1.6}
+                    fill="var(--chart-1)"
+                    fillOpacity={0.1}
+                    activeDot={false}
+                    animationDuration={450}
+                  />
+                )}
+              </AreaChart>
+            )}
+          </ResponsiveContainer>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { CreditBreakdown } from "@/components/dashboard/credit-breakdown";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -77,8 +78,39 @@ interface UsageTablesProps {
   updating: boolean;
 }
 
-export const headClass = "h-11 border-border/70 px-4 text-xs font-normal text-muted-foreground";
-export const cellClass = "border-border/70 px-4 py-3.5 text-[13px] tabular-nums";
+export const headClass = "h-11 border-border/70 px-4 text-[11px] font-normal text-muted-foreground";
+export const cellClass = "border-border/70 px-4 py-3 text-[13px] tabular-nums";
+
+/** 状态徽章词汇表（全站统一）：语义色小徽章，不整行上色。 */
+export function StatusBadge({
+  tone,
+  children,
+}: {
+  tone: "success" | "danger" | "warning" | "neutral" | "info";
+  children: React.ReactNode;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium",
+        tone === "success" && "bg-success-surface text-success",
+        tone === "danger" && "bg-danger-surface text-danger",
+        tone === "warning" && "bg-warning-surface text-warning",
+        tone === "info" && "bg-accent text-accent-foreground",
+        tone === "neutral" && "bg-muted text-muted-foreground",
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** 成功率分级：≥99% 正常、95–99% 注意、<95% 异常。 */
+export function successRateClass(rate: number): string {
+  if (rate >= 0.99) return "text-success";
+  if (rate >= 0.95) return "text-warning";
+  return "text-danger";
+}
 const RECORDS_PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 
 const providerColors: Record<string, string> = {
@@ -177,7 +209,7 @@ function RequestSpeedValue({ record }: { record: UsageRecord }) {
 function SpeedCell({ stat }: { stat: SpeedTotals }) {
   const speed = formatAggregateTokensPerSecond(stat);
   return (
-    <TableCell className={cellClass} title={SPEED_HELP}>
+    <TableCell className={cn(cellClass, "text-right")} title={SPEED_HELP}>
       {speed == null ? (
         <span className="text-muted-foreground">—</span>
       ) : (
@@ -204,24 +236,24 @@ function GroupTable({ stats, dimension }: { stats: GroupStat[]; dimension: Detai
       <TableHeader>
         <TableRow className="border-border/70 hover:bg-transparent">
           <TableHead className={cn(headClass, "pl-6")}>{firstLabel}</TableHead>
-          <TableHead className={headClass} aria-sort="descending">
+          <TableHead className={cn(headClass, "text-right font-medium text-foreground/80")} aria-sort="descending">
             <span className="inline-flex items-center gap-1.5">
-              请求数 <ArrowDown className="size-3" />
+              请求数 <ArrowDown className="size-3 text-primary" />
             </span>
           </TableHead>
-          <TableHead className={headClass}>计费 Credits</TableHead>
-          <TableHead className={headClass}>Tokens</TableHead>
-          <TableHead className={headClass} title="按本地模型价格目录估算的美元成本；未定价请求不计入">价格</TableHead>
-          <TableHead className={headClass} title={SPEED_HELP}>
+          <TableHead className={cn(headClass, "text-right")}>Tokens</TableHead>
+          <TableHead className={cn(headClass, "text-right")} title="按本地模型价格目录估算的美元成本；未定价请求不计入">估算成本</TableHead>
+          <TableHead className={cn(headClass, "text-right")}>计费 Credits</TableHead>
+          <TableHead className={cn(headClass, "text-right")} title={SPEED_HELP}>
             <span className="inline-flex items-center gap-0.5">
               速度 <Gauge className="size-3 text-muted-foreground" />
             </span>
           </TableHead>
-          <TableHead className={headClass} title={FIRST_TOKEN_HELP}>
+          <TableHead className={cn(headClass, "text-right")} title={FIRST_TOKEN_HELP}>
             首字
           </TableHead>
-          <TableHead className={headClass}>缓存命中率</TableHead>
-          <TableHead className={headClass}>成功率</TableHead>
+          <TableHead className={cn(headClass, "text-right")}>缓存命中率</TableHead>
+          <TableHead className={cn(headClass, "text-right")}>成功率</TableHead>
           <TableHead className={cn(headClass, "pr-6 text-right")}>最近使用</TableHead>
         </TableRow>
       </TableHeader>
@@ -251,10 +283,24 @@ function GroupTable({ stats, dimension }: { stats: GroupStat[]; dimension: Detai
                     </span>
                   </div>
                 </TableCell>
-                <TableCell className={cellClass}>{stat.requests.toLocaleString("zh-CN")}</TableCell>
-                <TableCell className={cn(cellClass, "font-medium")}>
+                <TableCell className={cn(cellClass, "text-right font-medium")}>
+                  {stat.requests.toLocaleString("zh-CN")}
+                </TableCell>
+                <TableCell className={cn(cellClass, "text-right")}>
+                  <span title={stat.hasTokens ? stat.tokens.toLocaleString("zh-CN") : "Token 数据未上报"}>
+                    {stat.hasTokens ? formatCompact(stat.tokens) : "—"}
+                  </span>
+                </TableCell>
+                <TableCell
+                  className={cn(cellClass, "text-right font-medium")}
+                  title={stat.unpricedRequests > 0 ? `${stat.unpricedRequests} 条请求未定价，当前为已定价部分下限` : "按本地模型价格目录估算的美元成本"}
+                >
+                  {formatUsdCost(stat.costUsd, stat.hasCost)}
+                  {stat.unpricedRequests > 0 ? "*" : ""}
+                </TableCell>
+                <TableCell className={cn(cellClass, "text-right")}>
                   {stat.mixedCreditUnits ? (
-                    <CreditBreakdown items={stat.creditsByHarness} className="max-w-[180px] text-xs" />
+                    <CreditBreakdown items={stat.creditsByHarness} className="ml-auto max-w-[180px] text-xs" />
                   ) : (
                     <>
                       {formatCredits(stat.credits, stat.hasCredit)}
@@ -266,20 +312,8 @@ function GroupTable({ stats, dimension }: { stats: GroupStat[]; dimension: Detai
                     </>
                   )}
                 </TableCell>
-                <TableCell className={cellClass}>
-                  <span title={stat.hasTokens ? stat.tokens.toLocaleString("zh-CN") : "Token 数据未上报"}>
-                    {stat.hasTokens ? formatCompact(stat.tokens) : "—"}
-                  </span>
-                </TableCell>
-                <TableCell
-                  className={cn(cellClass, "font-medium")}
-                  title={stat.unpricedRequests > 0 ? `${stat.unpricedRequests} 条请求未定价，当前为已定价部分下限` : "按本地模型价格目录估算的美元成本"}
-                >
-                  {formatUsdCost(stat.costUsd, stat.hasCost)}
-                  {stat.unpricedRequests > 0 ? "*" : ""}
-                </TableCell>
                 <SpeedCell stat={stat} />
-                <TableCell className={cellClass} title={FIRST_TOKEN_HELP}>
+                <TableCell className={cn(cellClass, "text-right")} title={FIRST_TOKEN_HELP}>
                   {(() => {
                     const firstToken = firstTokenCell(stat);
                     if (firstToken === null) {
@@ -288,11 +322,11 @@ function GroupTable({ stats, dimension }: { stats: GroupStat[]; dimension: Detai
                     return firstToken.estimated ? `≈ ${firstToken.text}` : firstToken.text;
                   })()}
                 </TableCell>
-                <TableCell className={cellClass}>
+                <TableCell className={cn(cellClass, "text-right")}>
                   {stat.cacheableInputTokens > 0 ? formatPercent(stat.cacheRate) : "—"}
                 </TableCell>
-                <TableCell className={cellClass}>
-                  <span className={stat.successRate >= 0.99 ? "text-emerald-500" : "text-amber-500"}>
+                <TableCell className={cn(cellClass, "text-right")}>
+                  <span className={successRateClass(stat.successRate)}>
                     {formatPercent(stat.successRate)}
                   </span>
                 </TableCell>
@@ -318,6 +352,7 @@ function RequestTable({
   onPageChange,
   onPageSizeChange,
   onSelect,
+  selectedKey,
 }: {
   records: UsageRecord[];
   total: number;
@@ -328,6 +363,7 @@ function RequestTable({
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   onSelect: (record: UsageRecord) => void;
+  selectedKey?: string;
 }) {
   const rows = records;
 
@@ -370,6 +406,7 @@ function RequestTable({
                 key={record.id}
                 tabIndex={0}
                 aria-label={`查看 ${record.model} 请求详情`}
+                aria-selected={selectedKey === `${record.harness}:${record.id}`}
                 onClick={() => onSelect(record)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
@@ -377,7 +414,11 @@ function RequestTable({
                     onSelect(record);
                   }
                 }}
-                className="cursor-pointer border-border/70 hover:bg-muted/35 focus-visible:bg-muted/40 focus-visible:outline-none"
+                className={cn(
+                  "cursor-pointer border-border/70 hover:bg-muted/35 focus-visible:bg-accent/60 focus-visible:outline-none",
+                  selectedKey === `${record.harness}:${record.id}` &&
+                    "bg-accent/60 shadow-[inset_2px_0_0_var(--primary)]",
+                )}
               >
                 <TableCell className={cn(cellClass, "pl-6 text-muted-foreground")}>
                   {formatTime(record.timestamp)}
@@ -437,13 +478,13 @@ function RequestTable({
                 </TableCell>
                 <TableCell className={cn(cellClass, "pr-6 text-right")}>
                   {record.status === "success" ? (
-                    <span className="inline-flex items-center gap-1.5 text-emerald-500">
+                    <StatusBadge tone="success">
                       <CheckCircle2 className="size-3.5" /> 成功
-                    </span>
+                    </StatusBadge>
                   ) : (
-                    <span className="inline-flex items-center gap-1.5 text-red-400">
+                    <StatusBadge tone="danger">
                       <CircleAlert className="size-3.5" /> 失败
-                    </span>
+                    </StatusBadge>
                   )}
                 </TableCell>
               </TableRow>
@@ -473,7 +514,7 @@ export function RequestPagination({
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   return (
     <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-t border-border/70 px-3 py-2 text-xs text-muted-foreground sm:px-5">
-      <span>共 {total.toLocaleString("zh-CN")} 条请求</span>
+      <span>共 {total.toLocaleString("zh-CN")} 条 · 每页 {pageSize} 条</span>
       <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-4">
         <Select
           value={String(pageSize)}
@@ -503,8 +544,8 @@ export function RequestPagination({
           >
             <ChevronLeft />
           </Button>
-          <span className="min-w-16 text-center tabular-nums">
-            {page + 1} / {pageCount}
+          <span className="min-w-20 text-center tabular-nums">
+            第 <span className="mx-0.5">{page + 1} / {pageCount}</span> 页
           </span>
           <Button
             type="button"
@@ -545,7 +586,7 @@ export function UsageTables({
   onExport,
   updating,
 }: UsageTablesProps) {
-  const { selectRecord, detailDialog } = useRequestDetail();
+  const { selectRecord, detailDialog, selectedKey } = useRequestDetail(records?.records ?? []);
 
   const emptyGroups: UsageGroups = {
     harness: [],
@@ -643,6 +684,7 @@ export function UsageTables({
             onPageChange={onPageChange}
             onPageSizeChange={onPageSizeChange}
             onSelect={selectRecord}
+            selectedKey={selectedKey}
           />
         )}
         {tab === "harnesses" && <GroupTable stats={resolved.harness} dimension="harnesses" />}
@@ -656,7 +698,7 @@ export function UsageTables({
   );
 }
 
-export function useRequestDetail() {
+export function useRequestDetail(records: UsageRecord[] = []) {
   // 详情按 (harness, record_id) 查询；先用行内数据乐观展示，返回后替换。
   const [detail, setDetail] = useState<UsageRecord | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -696,81 +738,102 @@ export function useRequestDetail() {
       });
   };
 
+  const selectedIndex = detail
+    ? records.findIndex((record) => record.id === detail.id && record.harness === detail.harness)
+    : -1;
+  const selectedKey = detail ? `${detail.harness}:${detail.id}` : undefined;
+  const selectOffset = (delta: number) => {
+    const next = records[selectedIndex + delta];
+    if (next) selectRecord(next);
+  };
+
   const detailDialog = (
     <Dialog open={detail !== null} onOpenChange={(open) => !open && closeDetail()}>
-      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-[560px]">
+      <DialogContent
+        showCloseButton={false}
+        className="inset-y-0 right-0 left-auto flex h-dvh max-h-none w-[min(380px,100%)] translate-x-0 translate-y-0 flex-col gap-0 overflow-y-auto rounded-none border-l border-border p-0 data-open:slide-in-from-right data-closed:slide-out-to-right sm:max-w-[380px]"
+      >
         {detail && (
           <>
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2.5 pr-6">
-                <ProviderMark name={detail.provider} />
-                <span className="break-all font-mono text-sm">{detail.model}</span>
+            <DialogHeader className="shrink-0 border-b border-border/70 px-5 pb-4 pt-5">
+              <DialogTitle className="break-all font-mono text-[15px] font-semibold">
+                {detail.model}
               </DialogTitle>
-              <DialogDescription className="break-all">
+              <DialogDescription className="break-all text-xs">
                 {formatTime(detail.timestamp)} · {getHarnessLabel(detail.harness)} · {detail.project}
                 {detailLoading ? " · 正在按 ID 查询详情…" : ""}
               </DialogDescription>
+              <div className="flex items-center gap-4 pt-1 text-xs">
+                <button
+                  type="button"
+                  className="text-primary disabled:pointer-events-none disabled:opacity-40"
+                  disabled={selectedIndex <= 0}
+                  onClick={() => selectOffset(-1)}
+                >
+                  上一条
+                </button>
+                <button
+                  type="button"
+                  className="text-primary disabled:pointer-events-none disabled:opacity-40"
+                  disabled={selectedIndex === -1 || selectedIndex >= records.length - 1}
+                  onClick={() => selectOffset(1)}
+                >
+                  下一条
+                </button>
+                <DialogClose className="ml-auto text-muted-foreground hover:text-foreground">
+                  关闭
+                </DialogClose>
+              </div>
             </DialogHeader>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            <div className="flex-1 space-y-2.5 px-5 py-4">
               <DetailItem
-                label="输入 Tokens"
-                value={detail.hasTokenUsage ? detail.inputTokens.toLocaleString("zh-CN") : "未上报"}
+                label="输入 Tokens（不含缓存）"
+                value={detail.hasTokenUsage ? detail.inputTokens.toLocaleString("zh-CN") : "—（该来源未上报）"}
               />
               <DetailItem
                 label="输出 Tokens"
-                value={detail.hasTokenUsage ? detail.outputTokens.toLocaleString("zh-CN") : "未上报"}
+                value={detail.hasTokenUsage ? detail.outputTokens.toLocaleString("zh-CN") : "—（该来源未上报）"}
               />
               <DetailItem
-                label="总 Tokens"
-                value={detail.hasTokenUsage ? detail.totalTokens.toLocaleString("zh-CN") : "未上报"}
+                label="缓存读取"
+                value={detail.hasTokenUsage ? detail.cacheReadTokens.toLocaleString("zh-CN") : "0（该来源未上报）"}
               />
               <DetailItem
-                label="估算价格"
+                label="缓存写入"
+                value={detail.hasTokenUsage ? detail.cacheCreationTokens.toLocaleString("zh-CN") : "0"}
+              />
+              <DetailItem
+                label="估算成本（本地价格表）"
                 value={
                   detail.totalCostUsd === undefined
                     ? detail.hasTokenUsage
                       ? "未定价"
                       : "—"
-                    : `${formatUsdCost(detail.totalCostUsd, true)}${detail.pricingModel ? `（${detail.pricingModel}）` : ""}`
+                    : `${formatUsdCost(detail.totalCostUsd, true)}${detail.pricingModel ? ` · 按 ${detail.pricingModel}` : ""}`
                 }
               />
-              <DetailItem
-                label="缓存读取"
-                value={detail.hasTokenUsage ? detail.cacheReadTokens.toLocaleString("zh-CN") : "未上报"}
-              />
-              <DetailItem
-                label="缓存写入"
-                value={detail.hasTokenUsage ? detail.cacheCreationTokens.toLocaleString("zh-CN") : "未上报"}
-              />
               <DetailItem label="计费 Credits" value={formatCredits(detail.credits, detail.hasCredit)} />
-              {detail.estimatedDurationMs !== undefined && (
-                <DetailItem
-                  label={detail.harness === "antigravity" ? "耗时" : "估算耗时"}
-                  value={`${(detail.estimatedDurationMs / 1000).toFixed(1)} s`}
-                />
-              )}
-              {detail.estimatedDurationMs !== undefined && (
-                <DetailItem
-                  label={detail.harness === "antigravity" ? "速度" : "估算速度"}
-                  value={
-                    formatEstimatedTokensPerSecond(detail) == null
-                      ? "—（未达速度门槛）"
-                      : `${detail.harness === "antigravity" ? "" : "≈ "}${formatEstimatedTokensPerSecond(detail)} tok/s`
-                  }
-                />
-              )}
-              {detail.firstTokenMs !== undefined && (
-                <DetailItem
-                  label="首字时间"
-                  value={
-                    PRECISE_FIRST_TOKEN_HARNESSES.has(detail.harness)
+              <DetailItem
+                label="首字 / 耗时"
+                value={[
+                  detail.firstTokenMs !== undefined
+                    ? PRECISE_FIRST_TOKEN_HARNESSES.has(detail.harness)
                       ? formatFirstTokenSeconds(detail.firstTokenMs) ?? "—"
-                      : `≈ ${formatFirstTokenSeconds(detail.firstTokenMs) ?? "—"}`
-                  }
-                />
-              )}
-            </div>
-            <div className="space-y-2.5">
+                      : `≈ ${formatFirstTokenSeconds(detail.firstTokenMs) ?? "—"}（估算）`
+                    : "—",
+                  detail.estimatedDurationMs !== undefined
+                    ? `${(detail.estimatedDurationMs / 1000).toFixed(1)} s${detail.harness === "antigravity" ? "" : "（估算）"}`
+                    : "—",
+                ].join(" / ")}
+              />
+              <DetailItem
+                label="速度"
+                value={
+                  formatEstimatedTokensPerSecond(detail) == null
+                    ? "—（未达速度门槛）"
+                    : `${detail.harness === "antigravity" ? "" : "≈ "}${formatEstimatedTokensPerSecond(detail)} tok/s`
+                }
+              />
               {detail.billable !== undefined && (
                 <DetailItem label="计费状态" value={detail.billable ? "计费" : "不计费"} />
               )}
@@ -789,25 +852,29 @@ export function useRequestDetail() {
               <DetailItem label="会话 ID" value={detail.sessionId} mono />
               <DetailItem label="请求 ID" value={detail.requestId} mono />
             </div>
-            <p className="text-xs leading-5 text-muted-foreground">
-              {detail.hasTokenUsage
-                ? detail.inputTokenSemantics === "fresh"
-                  ? "输入 Tokens 不包含缓存读写；总 Tokens 已合并输入、输出与缓存读写。"
-                  : "输入 Tokens 已包含缓存读取；总 Tokens 采用原始 total_tokens，不重复累计。"
-                : "该 Harness 的本地记录未提供有效 Token 数值，仅展示 Credits 与请求信息。"}
-              {detail.estimatedDurationMs !== undefined &&
-                (detail.harness === "antigravity"
-                  ? " 耗时取自 Antigravity 原生会话库（首字等待 + 流式时长，含首字），速度 = 输出 Tokens ÷ 耗时；仅统计输出 ≥ 200 Tokens 且耗时 ≥ 1s 的请求。"
-                  : " 速度与耗时为估算值：按会话时间戳推算（消息完成时刻 − 请求起点），含首字等待，仅统计输出 ≥ 200 Tokens 且耗时 ≥ 1s 的请求。")}
-              {detail.firstTokenMs !== undefined &&
-                (PRECISE_FIRST_TOKEN_HARNESSES.has(detail.harness)
-                  ? " 首字时间为该 Harness 的原生计时。"
-                  : " 首字时间按会话时间戳推算，起点含客户端组装请求的时间，系统性偏高。")}
-            </p>
+            <details className="shrink-0 border-t border-border/70 px-5 py-3.5 text-xs leading-5 text-muted-foreground">
+              <summary className="cursor-pointer select-none">口径说明</summary>
+              <p className="mt-2">
+                {detail.hasTokenUsage
+                  ? detail.inputTokenSemantics === "fresh"
+                    ? "输入是否含缓存：输入 Tokens 不包含缓存读写；总 Tokens 已合并输入、输出与缓存读写。"
+                    : "输入是否含缓存：输入 Tokens 已包含缓存读取；总 Tokens 采用原始 total_tokens，不重复累计。"
+                  : "该 Harness 的本地记录未提供有效 Token 数值，仅展示 Credits 与请求信息。"}
+                {detail.estimatedDurationMs !== undefined &&
+                  (detail.harness === "antigravity"
+                    ? " 耗时取自 Antigravity 原生会话库（首字等待 + 流式时长，含首字），速度 = 输出 Tokens ÷ 耗时；仅统计输出 ≥ 200 Tokens 且耗时 ≥ 1s 的请求。"
+                    : " 速度与耗时为估算值：按会话时间戳推算（消息完成时刻 − 请求起点），含首字等待，仅统计输出 ≥ 200 Tokens 且耗时 ≥ 1s 的请求。")}
+                {detail.firstTokenMs !== undefined &&
+                  (PRECISE_FIRST_TOKEN_HARNESSES.has(detail.harness)
+                    ? " 首字时间为该 Harness 的原生计时。"
+                    : " 首字时间按会话时间戳推算，起点含客户端组装请求的时间，系统性偏高。")}
+                {" ≈ 估算值 · — 未上报 · * 已定价下限。"}
+              </p>
+            </details>
           </>
         )}
       </DialogContent>
     </Dialog>
   );
-  return { selectRecord, detailDialog };
+  return { selectRecord, detailDialog, selectedKey };
 }

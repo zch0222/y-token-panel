@@ -2,13 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  CalendarDays,
-  ChartColumn,
   CircleAlert,
   CircleHelp,
   Database,
   FilterX,
-  Menu,
   Moon,
   RefreshCw,
   Settings2,
@@ -37,11 +34,11 @@ import { ModelPresetsView } from "@/components/dashboard/model-presets-view";
 import { PricingView } from "@/components/dashboard/pricing-view";
 import { CreditBreakdown } from "@/components/dashboard/credit-breakdown";
 import { CustomRangePicker } from "@/components/dashboard/custom-range-picker";
-import { HarnessSelect, HarnessSwitcher } from "@/components/dashboard/harness-switcher";
+import { HarnessSelect, SourceStrip } from "@/components/dashboard/harness-switcher";
 import { HarnessComparisonView } from "@/components/dashboard/harness-comparison-view";
 import { ModelAnalysisView } from "@/components/dashboard/model-analysis-view";
 import { RequestLogView } from "@/components/dashboard/request-log-view";
-import { MobileNavigation, Sidebar, type DashboardView } from "@/components/dashboard/sidebar";
+import { MobileNavigation, MobileTabBar, Sidebar, type DashboardView } from "@/components/dashboard/sidebar";
 import { InstallAppButton } from "@/components/pwa/install-app-button";
 import { StatsView } from "@/components/dashboard/stats-view";
 import { UsageChart, type ChartType } from "@/components/dashboard/usage-chart";
@@ -109,8 +106,8 @@ function MetricCard({
       aria-pressed={selected}
       onClick={onClick}
       className={cn(
-        "relative min-w-0 border-border/70 px-5 py-5 text-left transition-colors hover:bg-muted/20 sm:px-6",
-        selected && "bg-muted/20",
+        "panel relative min-w-0 px-5 py-4 text-left transition-colors hover:bg-muted/30",
+        selected && "border-primary-border bg-accent/60",
         className,
       )}
     >
@@ -119,22 +116,16 @@ function MetricCard({
         <CircleHelp className="size-3 opacity-60" />
       </div>
       {breakdown ? (
-        <CreditBreakdown items={breakdown} className="mt-2.5 text-[15px] font-semibold" />
+        <CreditBreakdown items={breakdown} className="mt-2.5 font-mono text-[15px] font-semibold" />
       ) : (
         <div className="mt-2.5 flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-[27px] font-semibold leading-none tracking-[-0.025em] tabular-nums">
+          <span className="truncate font-mono text-[27px] font-semibold leading-none tracking-[-0.025em] tabular-nums">
             {value}
           </span>
           {suffix && <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{suffix}</span>}
         </div>
       )}
-      {detail && <div className="mt-2 truncate text-[11px] text-muted-foreground">{detail}</div>}
-      <span
-        className={cn(
-          "absolute inset-x-5 bottom-0 h-0.5 origin-left rounded-full bg-primary transition-transform sm:inset-x-6",
-          selected ? "scale-x-100" : "scale-x-0",
-        )}
-      />
+      <div className="mt-2 min-h-4 truncate text-[11px] text-muted-foreground">{detail ?? " "}</div>
     </button>
   );
 }
@@ -220,17 +211,17 @@ function getChartNotice(
   return null;
 }
 
-const viewTitles: Record<DashboardView, { title: string; subtitle: string }> = {
-  overview: { title: "用量统计", subtitle: "集中追踪 AI Harness 的 Token、Credits 与请求" },
-  stats: { title: "统计面板", subtitle: "在日历中选择日 / 月，用图表查看用量与模型排名" },
-  logs: { title: "请求日志", subtitle: "按时间查看调用记录，定位失败请求和会话" },
-  models: { title: "模型分析", subtitle: "查看模型用量分布，比较成本、响应速度与缓存效率" },
-  projects: { title: "项目统计", subtitle: "了解各项目在不同 Harness 中的使用情况" },
-  harnesses: { title: "Harness 对比", subtitle: "选择两个 Harness，对比用量、响应速度与成功率" },
-  pricing: { title: "模型价格", subtitle: "维护本地价格目录并同步 models.dev" },
-  balance: { title: "余额查询", subtitle: "查询供应商账户余额与额度，内置限流保护" },
-  presets: { title: "模型预设", subtitle: "维护各模型的通用配置，在 Harness 的模型配置里按名称或手动匹配" },
-  kcode: { title: "Kimi Code 配置", subtitle: "管理 ~/.kimi-code/config.toml 的供应商、模型与思考设置" },
+const viewTitles: Record<DashboardView, { title: string }> = {
+  overview: { title: "用量统计" },
+  stats: { title: "统计面板" },
+  logs: { title: "请求日志" },
+  models: { title: "模型分析" },
+  projects: { title: "项目统计" },
+  harnesses: { title: "Harness 对比" },
+  pricing: { title: "模型价格" },
+  balance: { title: "余额查询" },
+  presets: { title: "模型预设" },
+  kcode: { title: "Kimi Code 配置" },
 };
 
 function usageQuerySearch(filters: UsageRecordFilters, extra: Record<string, string> = {}): string {
@@ -339,7 +330,8 @@ export function UsageDashboard() {
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(60_000);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  // 浅色主题为默认，深色主题为等值替换（见 docs UI 设计稿）。
+  const [theme, setTheme] = useState<"dark" | "light">("light");
 
   const refreshUsage = () => {
     void controller.refresh();
@@ -456,7 +448,7 @@ export function UsageDashboard() {
     if (syncing) return "正在同步";
     if (!view && loading) return "首次导入中";
     if (refreshing) return "后台刷新中";
-    return "同步数据";
+    return "立即同步";
   }, [view, loading, refreshing, syncing]);
 
   const exportCsv = () => {
@@ -488,41 +480,24 @@ export function UsageDashboard() {
         connected={Boolean(activeSources.some((source) => source.sourceAvailable) && !syncError)}
       />
 
-      <main className="min-w-0 flex-1">
+      <main className="min-w-0 flex-1 pb-16 lg:pb-0">
         <header className="flex h-[72px] items-center justify-between gap-4 border-b border-border/60 px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="打开主导航"
-              onClick={() => setMobileNavigationOpen(true)}
-              className="-ml-1 shrink-0 text-muted-foreground lg:hidden"
-            >
-              <Menu />
-            </Button>
-            <div className="hidden size-9 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br from-amber-300 via-orange-400 to-rose-500 text-white sm:flex lg:hidden">
-              <ChartColumn className="size-5" />
-            </div>
-            <div className="min-w-0">
-              <h1 className={cn("truncate text-[17px] font-semibold tracking-tight", compactFilters && "max-sm:whitespace-normal max-sm:text-sm")}>{viewTitles[viewName].title}</h1>
-              <p className="mt-1 hidden text-[11px] text-muted-foreground sm:block">
-                {viewTitles[viewName].subtitle}
-              </p>
-            </div>
+          <div className="flex min-w-0 items-baseline gap-3">
+            <h1 className={cn("truncate text-xl font-semibold tracking-tight", compactFilters && "max-sm:whitespace-normal max-sm:text-base")}>{viewTitles[viewName].title}</h1>
+            <p className="hidden shrink-0 text-xs text-muted-foreground md:block">
+              上次同步 {lastSyncedAt === null ? "—" : formatTime(lastSyncedAt)} ·{" "}
+              {view ? `${activeSources.filter((source) => source.sourceAvailable).length}/${activeSources.length || "—"} 来源可用` : "正在连接数据源"}
+            </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <CloudAccountButton />
-            <InstallAppButton />
             <Button
               type="button"
-              variant="outline"
               size="sm"
-              aria-label={syncLabel}
+              aria-label="同步数据"
               title={lastSyncedAt === null ? undefined : `上次同步 ${formatTime(lastSyncedAt)}`}
               disabled={syncing}
               onClick={refreshUsage}
-              className="h-8 bg-card px-3 text-xs text-muted-foreground hover:text-foreground"
+              className="h-8 px-3 text-xs"
             >
               <RefreshCw className={cn((refreshing || syncing) && "animate-spin")} />
               <span className="hidden sm:inline">{syncLabel}</span>
@@ -532,11 +507,16 @@ export function UsageDashboard() {
               variant="ghost"
               size="icon-sm"
               aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+              title={theme === "dark" ? "浅色" : "深色"}
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
               className="text-muted-foreground"
             >
               {theme === "dark" ? <Sun /> : <Moon />}
             </Button>
+            <div className="hidden sm:contents">
+              <CloudAccountButton />
+              <InstallAppButton />
+            </div>
             <Button
               type="button"
               variant="ghost"
@@ -568,68 +548,52 @@ export function UsageDashboard() {
             <KcodeConfigView onOpenPresets={() => changeView("presets")} />
           ) : (
           <>
-          {!compactFilters && (
-            <HarnessSwitcher
-              value={harness}
-              sources={view?.sources ?? []}
-              loading={!view}
-              onChange={changeHarness}
-            />
-          )}
-
-          <div className={cn(
-            "mb-5 flex flex-wrap items-center gap-2",
-            compactFilters && "max-sm:grid max-sm:grid-cols-2 max-sm:[&>button]:w-full max-sm:[&>button]:max-w-none max-sm:[&>div]:col-span-full max-xl:[&>button]:min-w-0 sm:max-xl:[&>button]:grow",
-          )}>
+          <div className="mb-5 flex flex-wrap items-center gap-2">
+            <span className="mr-0.5 shrink-0 text-xs text-muted-foreground">筛选</span>
             {viewName !== "stats" && (
-              <>
-                <Select
-                  value={range}
-                  onValueChange={(value) => {
-                    if (value === "custom") {
-                      // 首次进入自定义时给默认窗口（今天 00 时 ～ 23 时），之后沿用上次应用值。
-                      setRange("custom");
-                      setCustomRange((previous) => previous ?? defaultCustomRange());
-                      return;
-                    }
-                    setRange((value as RangeKey | null) ?? "today");
-                  }}
+              <Select
+                value={range}
+                onValueChange={(value) => {
+                  if (value === "custom") {
+                    // 首次进入自定义时给默认窗口（今天 00 时 ～ 23 时），之后沿用上次应用值。
+                    setRange("custom");
+                    setCustomRange((previous) => previous ?? defaultCustomRange());
+                    return;
+                  }
+                  setRange((value as RangeKey | null) ?? "today");
+                }}
+              >
+                <SelectTrigger
+                  className="h-8 max-w-[260px] rounded-full border-border bg-card px-3 text-xs"
+                  aria-label="时间范围"
                 >
-                  <SelectTrigger
-                    className="h-9 min-w-[118px] max-w-[248px] border-border bg-card text-xs"
-                    aria-label="时间范围"
-                  >
-                    <CalendarDays className="mr-1 size-3.5 shrink-0 text-muted-foreground" />
-                    <SelectValue>
-                      {range === "custom" && customRange
-                        ? `自定义 · ${formatCustomRangeLabel(customRange.start, customRange.end)}`
-                        : RANGE_OPTIONS.find((option) => option.value === range)?.label}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {RANGE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
-                {range === "custom" && (
-                  <CustomRangePicker value={customRange} onApply={setCustomRange} />
-                )}
-
-                <span className="mx-1 hidden h-4 w-px bg-border sm:block" />
-              </>
+                  <SelectValue>
+                    {`时间：${
+                      range === "custom" && customRange
+                        ? formatCustomRangeLabel(customRange.start, customRange.end)
+                        : RANGE_OPTIONS.find((option) => option.value === range)?.label
+                    }`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {RANGE_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
 
-            {compactFilters && (
-              <HarnessSelect value={harness} sources={view?.sources ?? []} loading={!view} onChange={changeHarness} />
+            {range === "custom" && viewName !== "stats" && (
+              <CustomRangePicker value={customRange} onApply={setCustomRange} />
             )}
+
+            <HarnessSelect value={harness} sources={view?.sources ?? []} loading={!view} onChange={changeHarness} />
 
             <Select value={project} onValueChange={(value) => setProject(value ?? "all")}>
-              <SelectTrigger className="h-9 min-w-[130px] max-w-[190px] border-border bg-card text-xs" aria-label="项目筛选">
-                <SelectValue placeholder="全部项目">{project === "all" ? "全部项目" : project}</SelectValue>
+              <SelectTrigger className="h-8 max-w-[200px] rounded-full border-border bg-card px-3 text-xs" aria-label="项目筛选">
+                <SelectValue placeholder="项目：全部">{`项目：${project === "all" ? "全部" : project}`}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部项目</SelectItem>
@@ -646,8 +610,8 @@ export function UsageDashboard() {
                 setModel("all");
               }}
             >
-              <SelectTrigger className={cn("h-9 min-w-[132px] border-border bg-card text-xs", compactFilters && "max-w-[190px]")} aria-label="供应商筛选">
-                <SelectValue placeholder="全部供应商">{provider === "all" ? "全部供应商" : provider}</SelectValue>
+              <SelectTrigger className="h-8 max-w-[200px] rounded-full border-border bg-card px-3 text-xs" aria-label="供应商筛选">
+                <SelectValue placeholder="供应商：全部">{`供应商：${provider === "all" ? "全部" : provider}`}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部供应商</SelectItem>
@@ -658,8 +622,8 @@ export function UsageDashboard() {
             </Select>
 
             <Select value={model} onValueChange={(value) => setModel(value ?? "all")}>
-              <SelectTrigger className="h-9 min-w-[150px] max-w-[230px] border-border bg-card text-xs" aria-label="模型筛选">
-                <SelectValue placeholder="全部模型">{model === "all" ? "全部模型" : model}</SelectValue>
+              <SelectTrigger className="h-8 max-w-[240px] rounded-full border-border bg-card px-3 text-xs" aria-label="模型筛选">
+                <SelectValue placeholder="模型：全部">{`模型：${model === "all" ? "全部" : model}`}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部模型</SelectItem>
@@ -675,8 +639,8 @@ export function UsageDashboard() {
               value={billing}
               onValueChange={(value) => setBilling((value as BillingFilter | null) ?? "all")}
             >
-              <SelectTrigger className="h-9 min-w-[132px] border-border bg-card text-xs" aria-label="计费状态筛选">
-                <SelectValue>{BILLING_OPTIONS.find((option) => option.value === billing)?.label}</SelectValue>
+              <SelectTrigger className="h-8 max-w-[180px] rounded-full border-border bg-card px-3 text-xs" aria-label="计费状态筛选">
+                <SelectValue>{`计费：${BILLING_OPTIONS.find((option) => option.value === billing)?.label ?? "全部"}`}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {BILLING_OPTIONS.map((option) => (
@@ -693,7 +657,7 @@ export function UsageDashboard() {
                 variant="ghost"
                 size="sm"
                 onClick={clearFilters}
-                className="h-9 text-xs text-muted-foreground"
+                className="h-8 text-xs text-primary"
               >
                 <FilterX /> 清除筛选
               </Button>
@@ -707,15 +671,15 @@ export function UsageDashboard() {
                 title={`只重新扫描 ${getHarnessLabel(harness)} 的本地会话，其他 Harness 数据保持不变`}
                 disabled={harnessSyncing.includes(harness)}
                 onClick={() => void controller.refreshHarness(harness)}
-                className="h-9 bg-card px-3 text-xs"
+                className="h-8 rounded-full bg-card px-3 text-xs"
               >
                 <RefreshCw className={cn(harnessSyncing.includes(harness) && "animate-spin")} />
                 {harnessSyncing.includes(harness) ? "正在同步" : `仅同步 ${getHarnessLabel(harness)}`}
               </Button>
             )}
-            <div className={cn("ml-auto hidden items-center gap-1.5 text-[11px] text-muted-foreground", compactFilters ? "2xl:flex" : "xl:flex")}>
+            <div className="ml-auto hidden items-center gap-1.5 text-[11px] text-muted-foreground lg:flex">
               {updating && <RefreshCw className="size-3 animate-spin" />}
-              {filteredCount.toLocaleString("zh-CN")} 条本地记录
+              命中 {filteredCount.toLocaleString("zh-CN")} 条
             </div>
           </div>
 
@@ -772,106 +736,127 @@ export function UsageDashboard() {
           )}
 
           {viewName === "overview" && (
-            <section className="panel mb-5 overflow-hidden">
-              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
-                {loading ? (
-                  Array.from({ length: 5 }, (_, index) => (
-                    <div key={index} className="border-b border-border/70 p-6 md:border-b-0 md:border-r">
+            <>
+              {loading ? (
+                <div className="mb-5 grid grid-cols-2 gap-3 xl:grid-cols-4">
+                  {Array.from({ length: 4 }, (_, index) => (
+                    <div key={index} className="panel p-5">
                       <Skeleton className="h-3 w-16" />
                       <Skeleton className="mt-4 h-7 w-24" />
+                      <Skeleton className="mt-3 h-3 w-32" />
                     </div>
-                  ))
-                ) : !hasData || !view.snapshotAvailable ? (
-                  <div className="col-span-full flex min-h-32 flex-col items-center justify-center px-6 py-8 text-center">
-                    <Database className="mb-3 size-6 text-muted-foreground/50" />
-                    <div className="text-sm font-medium">尚无可显示的用量快照</div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      首次导入失败或尚未完成，不会将缺失数据显示为真实的 0 条用量。
-                    </p>
-                  </div>
-                ) : (
-                  <>
-                    <MetricCard
-                      label="估算成本"
-                      value={formatUsdCost(summary.costUsd, summary.hasCost)}
-                      suffix={summary.hasCost ? "usd" : undefined}
-                      detail={summary.unpricedRequests > 0 ? `${summary.unpricedRequests} 条请求未定价` : undefined}
-                      hint="按本地模型价格目录与 Token 用量估算的美元成本；找不到价格的请求不计入，不是供应商账单"
-                      selected={metric === "cost"}
-                      onClick={() => setMetric("cost")}
-                      className="border-b border-r md:border-b-0"
-                    />
-                    <MetricCard
-                      label="计费 Credits"
-                      value={formatCredits(summary.credits, summary.hasCredit)}
-                      suffix={summary.hasCredit ? "credits" : undefined}
-                      breakdown={summary.mixedCreditUnits ? summary.creditsByHarness : undefined}
-                      detail={
-                        !summary.mixedCreditUnits && summary.unbilledCredits > 0
+                  ))}
+                </div>
+              ) : !hasData || !view.snapshotAvailable ? (
+                <div className="panel mb-5 flex min-h-32 flex-col items-center justify-center px-6 py-8 text-center">
+                  <Database className="mb-3 size-6 text-muted-foreground/50" />
+                  <div className="text-sm font-medium">尚无可显示的用量快照</div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    首次导入失败或尚未完成，不会将缺失数据显示为真实的 0 条用量。
+                  </p>
+                </div>
+              ) : (
+                <div className="mb-5 grid grid-cols-2 gap-3 xl:grid-cols-4">
+                  <MetricCard
+                    label="总请求数"
+                    value={summary.requests.toLocaleString("zh-CN")}
+                    detail={
+                      summary.requests > 0
+                        ? `成功率 ${formatPercent(summary.successRate)} · 失败 ${
+                            summary.requests - Math.round(summary.requests * summary.successRate)
+                          }`
+                        : "当前时段没有请求"
+                    }
+                    hint={`按上游请求 ID 去重后的本地模型调用次数；${BACKGROUND_REQUEST_NOTE}`}
+                    selected={metric === "requests"}
+                    onClick={() => setMetric("requests")}
+                  />
+                  <MetricCard
+                    label="总 Tokens"
+                    value={summary.hasTokens ? formatCompact(summary.tokens) : "—"}
+                    detail={
+                      summary.hasTokens
+                        ? `↑${formatCompact(summary.inputTokens)} 输入 · ↓${formatCompact(summary.outputTokens)} 输出`
+                        : "该来源未上报 Token 用量"
+                    }
+                    hint={
+                      summary.hasTokens
+                        ? "按各 Harness 的输入与缓存语义归一统计，不重复计数"
+                        : "当前本地日志未提供有效 Token 数值"
+                    }
+                    selected={metric === "tokens"}
+                    onClick={() => setMetric("tokens")}
+                  />
+                  <MetricCard
+                    label="估算成本"
+                    value={formatUsdCost(summary.costUsd, summary.hasCost)}
+                    suffix={summary.hasCost ? "usd" : undefined}
+                    detail={
+                      summary.unpricedRequests > 0
+                        ? `*${summary.unpricedRequests} 条未定价，为已定价下限`
+                        : "全部命中本地价格表"
+                    }
+                    hint="按本地模型价格目录与 Token 用量估算的美元成本；找不到价格的请求不计入，不是供应商账单"
+                    selected={metric === "cost"}
+                    onClick={() => setMetric("cost")}
+                  />
+                  <MetricCard
+                    label="计费 Credits"
+                    value={formatCredits(summary.credits, summary.hasCredit)}
+                    suffix={summary.hasCredit && !summary.mixedCreditUnits ? "credits" : undefined}
+                    breakdown={summary.mixedCreditUnits ? summary.creditsByHarness : undefined}
+                    detail={
+                      summary.mixedCreditUnits
+                        ? "跨 Harness 单位不同，按来源分列"
+                        : summary.unbilledCredits > 0
                           ? `另有 ${formatCredits(summary.unbilledCredits)} 未计费`
                           : undefined
-                      }
-                      hint={`只计入服务端标记为计费的请求，不计费请求的报告值单列，不代表美元金额${
-                        summary.mixedCreditUnits ? "；不同 Harness 的 Credits 单位不同，分别列出" : ""
-                      }；${BACKGROUND_REQUEST_NOTE}`}
-                      selected={metric === "credits"}
-                      onClick={() => setMetric("credits")}
-                      className="border-b border-r md:border-b-0"
-                    />
-                    <MetricCard
-                      label="总请求数"
-                      value={summary.requests.toLocaleString("zh-CN")}
-                      hint={`按上游请求 ID 去重后的本地模型调用次数；${BACKGROUND_REQUEST_NOTE}`}
-                      selected={metric === "requests"}
-                      onClick={() => setMetric("requests")}
-                      className="border-b md:border-b-0 md:border-r"
-                    />
-                    <MetricCard
-                      label="真实消耗 Tokens"
-                      value={summary.hasTokens ? formatCompact(summary.tokens) : "—"}
-                      hint={
-                        summary.hasTokens
-                          ? "按各 Harness 的输入与缓存语义归一统计，不重复计数"
-                          : "当前本地日志未提供有效 Token 数值"
-                      }
-                      selected={metric === "tokens"}
-                      onClick={() => setMetric("tokens")}
-                      className="border-r"
-                    />
-                    <MetricCard
-                      label="缓存命中率"
-                      value={
-                        summary.cacheableInputTokens > 0
-                          ? formatPercent(summary.cacheRate)
-                          : "—"
-                      }
-                      hint="缓存读取 Tokens ÷ 可缓存输入 Tokens"
-                      selected={metric === "cacheRate"}
-                      onClick={() => setMetric("cacheRate")}
-                    />
-                  </>
-                )}
-              </div>
-              {hasData &&
-                view.snapshotAvailable &&
-                (chartNotice ? (
-                  <div className="flex h-[292px] flex-col items-center justify-center border-t border-border/70 px-6 text-center">
-                    <CircleHelp className="mb-3 size-7 text-muted-foreground/50" strokeWidth={1.5} />
-                    <div className="text-sm font-medium">{chartNotice.title}</div>
-                    <p className="mt-1.5 max-w-md text-xs leading-5 text-muted-foreground">
-                      {chartNotice.description}
-                    </p>
-                  </div>
-                ) : (
-                  <UsageChart
-                    data={trend}
-                    metric={metric}
-                    granularity={getTrendGranularity(range, customRange?.start, customRange?.end)}
-                    chartType={chartType}
-                    onChartTypeChange={setChartType}
+                    }
+                    hint={`只计入服务端标记为计费的请求，不计费请求的报告值单列，不代表美元金额${
+                      summary.mixedCreditUnits ? "；不同 Harness 的 Credits 单位不同，分别列出" : ""
+                    }；${BACKGROUND_REQUEST_NOTE}`}
+                    selected={metric === "credits"}
+                    onClick={() => setMetric("credits")}
                   />
-                ))}
-            </section>
+                </div>
+              )}
+
+              {hasData && view.snapshotAvailable && (
+                <section className="panel mb-5 overflow-hidden" aria-label="用量趋势">
+                  {chartNotice ? (
+                    <>
+                      <div className="flex h-12 items-center border-b border-border/70 px-4 sm:px-5">
+                        <h2 className="text-[15px] font-semibold">用量趋势</h2>
+                      </div>
+                      <div className="flex h-[248px] flex-col items-center justify-center px-6 text-center">
+                        <CircleHelp className="mb-3 size-7 text-muted-foreground/50" strokeWidth={1.5} />
+                        <div className="text-sm font-medium">{chartNotice.title}</div>
+                        <p className="mt-1.5 max-w-md text-xs leading-5 text-muted-foreground">
+                          {chartNotice.description}
+                        </p>
+                      </div>
+                    </>
+                  ) : (
+                    <UsageChart
+                      data={trend}
+                      metric={metric}
+                      onMetricChange={setMetric}
+                      granularity={getTrendGranularity(range, customRange?.start, customRange?.end)}
+                      chartType={chartType}
+                      onChartTypeChange={setChartType}
+                    />
+                  )}
+                </section>
+              )}
+
+              {hasData && view.snapshotAvailable && (
+                <SourceStrip
+                  sources={activeSources}
+                  loading={!view}
+                  onSelect={changeHarness}
+                />
+              )}
+            </>
           )}
 
           {viewName === "stats" ? (
@@ -962,6 +947,12 @@ export function UsageDashboard() {
           )}
         </div>
       </main>
+
+      <MobileTabBar
+        view={viewName}
+        onViewChange={changeView}
+        onOpenNavigation={() => setMobileNavigationOpen(true)}
+      />
 
       <MobileNavigation
         view={viewName}

@@ -3,17 +3,17 @@
 import {
   Blocks,
   BookMarked,
-  ChartColumn,
+  Boxes,
   ChartPie,
   Database,
+  Ellipsis,
   FolderKanban,
   LayoutDashboard,
   ListChecks,
-  Boxes,
   PanelLeftClose,
   PanelLeftOpen,
-  Wallet,
   Tags,
+  Wallet,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
@@ -28,7 +28,6 @@ import {
 import { CreditBreakdown } from "@/components/dashboard/credit-breakdown";
 import { cn } from "@/lib/utils";
 import {
-  formatCompact,
   formatCredits,
   type UsageSummary,
 } from "@/lib/usage";
@@ -54,32 +53,60 @@ interface SidebarProps {
   connected: boolean;
 }
 
-const navigation = [
-  { id: "overview" as const, label: "用量概览", icon: LayoutDashboard },
-  { id: "stats" as const, label: "统计面板", icon: ChartPie },
-  { id: "logs" as const, label: "请求日志", icon: ListChecks },
-  { id: "models" as const, label: "模型分析", icon: Boxes },
-  { id: "harnesses" as const, label: "Harness 对比", icon: Blocks },
-  { id: "projects" as const, label: "项目统计", icon: FolderKanban },
-  { id: "pricing" as const, label: "模型价格", icon: Tags },
-  { id: "balance" as const, label: "余额查询", icon: Wallet },
+interface NavItem {
+  id: DashboardView;
+  label: string;
+  icon: LucideIcon;
+}
+
+const navigationGroups: Array<{ label: string; items: NavItem[] }> = [
+  {
+    label: "概览",
+    items: [
+      { id: "overview", label: "用量概览", icon: LayoutDashboard },
+      { id: "stats", label: "统计面板", icon: ChartPie },
+    ],
+  },
+  {
+    label: "明细",
+    items: [
+      { id: "logs", label: "请求日志", icon: ListChecks },
+      { id: "models", label: "模型分析", icon: Boxes },
+      { id: "projects", label: "项目统计", icon: FolderKanban },
+      { id: "harnesses", label: "Harness 对比", icon: Blocks },
+    ],
+  },
+  {
+    label: "配置",
+    items: [
+      { id: "balance", label: "余额查询", icon: Wallet },
+      { id: "pricing", label: "模型价格", icon: Tags },
+      { id: "presets", label: "模型预设", icon: BookMarked },
+      { id: "kcode", label: "Kimi Code", icon: Wrench },
+    ],
+  },
 ];
 
-// 「Harness 管理」分组：模型预设是各 harness 配置的公共来源，排在最前；
-// 其后每个受管 harness 一项，后续新 harness 在此追加。
-const harnessNavigation = [
-  { id: "presets" as const, label: "模型预设", icon: BookMarked },
-  { id: "kcode" as const, label: "Kimi Code", icon: Wrench },
-];
+function BrandMark({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-primary font-mono text-[15px] font-semibold text-primary-foreground",
+        className,
+      )}
+      aria-hidden="true"
+    >
+      Y
+    </span>
+  );
+}
 
 function NavigationList({
   view,
   collapsed = false,
   onViewChange,
 }: Pick<SidebarProps, "view" | "onViewChange"> & { collapsed?: boolean }) {
-  const renderItem = (
-    item: { id: DashboardView; label: string; icon: LucideIcon },
-  ) => {
+  const renderItem = (item: NavItem) => {
     const Icon = item.icon;
     const active = view === item.id;
     return (
@@ -90,31 +117,32 @@ function NavigationList({
         aria-current={active ? "page" : undefined}
         onClick={() => onViewChange(item.id)}
         className={cn(
-          "flex h-10 w-full items-center rounded-lg text-sm transition-colors",
-          collapsed ? "justify-center" : "gap-3 px-3",
+          "flex h-10 w-full items-center rounded-md text-[13px] transition-colors",
+          collapsed ? "justify-center" : "gap-2.5 px-3",
           active
-            ? "bg-secondary font-medium text-foreground"
+            ? "bg-accent font-medium text-accent-foreground"
             : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
         )}
       >
-        <Icon className={cn("size-[17px]", active && "text-primary")} />
+        <Icon className="size-4" strokeWidth={1.75} />
         {!collapsed && <span>{item.label}</span>}
       </button>
     );
   };
   return (
     <nav className="space-y-1" aria-label="主导航">
-      {navigation.map(renderItem)}
-      <div className="pt-3">
-        {collapsed ? (
-          <div className="mx-2 mb-1 border-t border-border/60" />
-        ) : (
-          <div className="mb-1 px-3 text-[11px] font-medium tracking-wider text-muted-foreground/70">
-            Harness 管理
-          </div>
-        )}
-        {harnessNavigation.map(renderItem)}
-      </div>
+      {navigationGroups.map((group, index) => (
+        <div key={group.label} className={cn(index > 0 && "pt-3")}>
+          {collapsed ? (
+            index > 0 && <div className="mx-2 mb-1 border-t border-border/60" />
+          ) : (
+            <div className="mb-1 px-3 text-[11px] font-medium tracking-wider text-muted-foreground/70">
+              {group.label}
+            </div>
+          )}
+          {group.items.map(renderItem)}
+        </div>
+      ))}
     </nav>
   );
 }
@@ -135,18 +163,13 @@ export function MobileNavigation({
         aria-label="移动端主导航"
       >
         <DialogHeader className="flex h-[72px] shrink-0 flex-row items-center gap-3 border-b border-border/70 px-5">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br from-amber-300 via-orange-400 to-rose-500 text-white">
-            <ChartColumn className="size-5" />
-          </div>
+          <BrandMark />
           <div>
             <DialogTitle className="text-[15px] tracking-[0.12em]">Y TOKEN</DialogTitle>
             <DialogDescription className="mt-1 text-[11px]">AI Harness Monitor</DialogDescription>
           </div>
         </DialogHeader>
         <div className="flex-1 overflow-y-auto p-3">
-          <div className="mb-2 px-3 text-[11px] font-medium tracking-wider text-muted-foreground/70">
-            工作台
-          </div>
           <NavigationList
             view={view}
             onViewChange={(next) => {
@@ -157,6 +180,49 @@ export function MobileNavigation({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const mobileTabs: Array<{ id: DashboardView | "more"; label: string; icon: LucideIcon }> = [
+  { id: "overview", label: "概览", icon: LayoutDashboard },
+  { id: "logs", label: "日志", icon: ListChecks },
+  { id: "models", label: "分析", icon: Boxes },
+  { id: "more", label: "更多", icon: Ellipsis },
+];
+
+export function MobileTabBar({
+  view,
+  onViewChange,
+  onOpenNavigation,
+}: Pick<SidebarProps, "view" | "onViewChange"> & {
+  onOpenNavigation: () => void;
+}) {
+  return (
+    <nav
+      className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] lg:hidden"
+      aria-label="移动端底部导航"
+    >
+      {mobileTabs.map((tab) => {
+        const Icon = tab.icon;
+        const active = tab.id !== "more" && view === tab.id;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            aria-label={tab.id === "more" ? "打开主导航" : tab.label}
+            aria-current={active ? "page" : undefined}
+            onClick={() => (tab.id === "more" ? onOpenNavigation() : onViewChange(tab.id))}
+            className={cn(
+              "flex h-14 flex-col items-center justify-center gap-1 text-[11px]",
+              active ? "font-medium text-primary" : "text-muted-foreground",
+            )}
+          >
+            <Icon className="size-[18px]" strokeWidth={1.75} />
+            {tab.label}
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 
@@ -172,7 +238,7 @@ export function Sidebar({
     <aside
       className={cn(
         "sticky top-0 hidden h-screen shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-200 lg:flex",
-        collapsed ? "w-[76px]" : "w-[224px]",
+        collapsed ? "w-[56px]" : "w-[224px]",
       )}
     >
       <div
@@ -181,9 +247,7 @@ export function Sidebar({
           collapsed ? "justify-center px-3" : "gap-3 px-5",
         )}
       >
-        <div className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br from-amber-300 via-orange-400 to-rose-500 text-white shadow-[0_5px_18px_rgba(244,146,64,0.2)]">
-          <ChartColumn className="size-5" strokeWidth={2.2} />
-        </div>
+        <BrandMark />
         {!collapsed && (
           <div className="min-w-0">
             <div className="text-[15px] font-semibold tracking-[0.12em]">Y TOKEN</div>
@@ -192,12 +256,7 @@ export function Sidebar({
         )}
       </div>
 
-      <div className={cn("flex-1 py-5", collapsed ? "px-3" : "px-3")}>
-        {!collapsed && (
-          <div className="mb-2 px-3 text-[11px] font-medium tracking-wider text-muted-foreground/70">
-            工作台
-          </div>
-        )}
+      <div className="flex-1 px-2.5 py-5">
         <NavigationList view={view} collapsed={collapsed} onViewChange={onViewChange} />
       </div>
 
@@ -211,12 +270,12 @@ export function Sidebar({
             {today.mixedCreditUnits ? (
               <CreditBreakdown items={today.creditsByHarness} className="mt-2 text-sm font-semibold" />
             ) : (
-              <div className="mt-2 text-xl font-semibold tabular-nums">
+              <div className="mt-2 font-mono text-xl font-semibold tabular-nums">
                 {formatCredits(today.credits, today.hasCredit)}
               </div>
             )}
             <div className="mt-1.5 text-[11px] text-muted-foreground">
-              {today.hasCost ? `估算 ${new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 }).format(today.costUsd)} · ` : ""}{today.hasTokens ? `${formatCompact(today.tokens)} Tokens · ` : ""}
+              {today.hasCost ? `≈ ${new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(today.costUsd)} · ` : ""}
               {today.requests} 次请求
             </div>
           </div>
@@ -236,7 +295,7 @@ export function Sidebar({
               <span
                 className={cn(
                   "size-1.5 shrink-0 rounded-full",
-                  connected ? "bg-emerald-400" : "bg-zinc-500",
+                  connected ? "bg-[var(--success)]" : "bg-muted-foreground/50",
                 )}
               />
               <span className="truncate">{connected ? "本地数据已连接" : "等待数据源"}</span>

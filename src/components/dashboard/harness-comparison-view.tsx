@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRight, ArrowRightLeft, ChartNoAxesColumn } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { HarnessIcon } from "./harness-switcher";
+import { HarnessIcon } from "./harness-brand-icon";
 import { FIRST_TOKEN_HELP, SPEED_HELP } from "./usage-tables";
 import {
   EmptyAnalysis,
@@ -44,7 +44,7 @@ function ComparePicker({
       <SelectContent align={right ? "end" : "start"} alignItemWithTrigger={false} className="w-60">
         {groups.map((item) => (
           <SelectItem key={item.key} value={item.key} className="text-xs">
-            <HarnessIcon id={item.key as HarnessId} className="size-6" />
+            <HarnessIcon id={item.key as HarnessId} size={24} />
             {getHarnessLabel(item.key as HarnessId)}
           </SelectItem>
         ))}
