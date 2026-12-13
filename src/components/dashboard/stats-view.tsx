@@ -28,6 +28,7 @@ import {
 interface StatsViewProps {
   /** /api/usage/stats 聚合结果；null 表示查询失败（错误横幅由面板统一展示）。 */
   stats: UsageStatsView | null;
+  onViewDayLogs?: (day: string) => void;
 }
 
 const pad2 = (value: number) => String(value).padStart(2, "0");
@@ -104,9 +105,9 @@ type StatsMode = "day" | "month" | "all";
 type StatsMetric = "tokens" | "requests" | "cost";
 
 const modeOptions: Array<{ value: StatsMode; label: string }> = [
-  { value: "day", label: "按日" },
-  { value: "month", label: "按月" },
-  { value: "all", label: "总览" },
+  { value: "day", label: "日视图" },
+  { value: "month", label: "月视图" },
+  { value: "all", label: "全部历史" },
 ];
 const metricOptions: Array<{ value: StatsMetric; label: string }> = [
   { value: "tokens", label: "Tokens" },
@@ -856,6 +857,7 @@ function DayDetail({
   truncatedOut,
   metric,
   today,
+  onViewLogs,
 }: {
   day: string;
   bucket: UsageBucketStat | undefined;
@@ -863,6 +865,7 @@ function DayDetail({
   truncatedOut: boolean;
   metric: StatsMetric;
   today: string;
+  onViewLogs?: () => void;
 }) {
   return (
     <StatsPanel
@@ -877,6 +880,7 @@ function DayDetail({
         </span>
       }
       description={bucket === undefined ? "当日无用量记录" : `${bucket.requests} 次请求 · 按 ${metricLabels[metric]} 排名的当日模型用量`}
+      aside={onViewLogs && <Button type="button" variant="outline" size="sm" onClick={onViewLogs}>查看当日日志</Button>}
     >
       {bucket === undefined ? (
         <EmptyNotice text="该日在当前筛选下无用量记录" hint="深色日期为有记录的日期" />
@@ -1036,7 +1040,7 @@ function AllOverview({
   );
 }
 
-export function StatsView({ stats }: StatsViewProps) {
+export function StatsView({ stats, onViewDayLogs }: StatsViewProps) {
   // 供“今天”标记使用；渲染期间不变，跨午夜由滚动范围失效重查兜底。
   const [today] = useState(todayKey);
   const [mode, setMode] = useState<StatsMode>("day");
@@ -1108,7 +1112,7 @@ export function StatsView({ stats }: StatsViewProps) {
 
   if (stats === null) {
     return (
-      <StatsPanel title="统计面板">
+      <StatsPanel title="用量日历">
         <EmptyNotice
           text="统计数据加载失败"
           hint="请点击上方“重试”，请勿将此状态理解为零用量"
@@ -1157,6 +1161,7 @@ export function StatsView({ stats }: StatsViewProps) {
             )}
             metric={effectiveMetric}
             today={today}
+            onViewLogs={onViewDayLogs ? () => onViewDayLogs(selectedDay) : undefined}
           />
         </div>
       )}

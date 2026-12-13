@@ -11,7 +11,12 @@ export async function GET(request: Request) {
     if (!parsed.ok) {
       return Response.json({ error: parsed.error }, { status: 400 });
     }
-    const records = getUsageStore().queryRecordsForExport(parsed.value.filters);
+    const records = getUsageStore().queryRecordsForExport(
+      parsed.value.filters,
+      new Date(),
+      parsed.value.sort,
+      parsed.value.order,
+    );
     const csv = buildUsageCsv(records);
     const date = new Date().toISOString().slice(0, 10);
     return new Response(`\ufeff${csv}`, {

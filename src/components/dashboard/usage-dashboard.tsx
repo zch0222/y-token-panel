@@ -1,235 +1,69 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import {
-  CircleAlert,
-  CircleHelp,
-  Database,
-  FilterX,
-  Moon,
-  RefreshCw,
-  Settings2,
-  Sun,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
+import { CircleAlert, Database, Moon, RefreshCw, Settings2, Sun } from "lucide-react";
+import { AnalysisView } from "@/components/dashboard/analysis-view";
 import { BalanceView } from "@/components/dashboard/balance-view";
 import { CloudAccountButton } from "@/components/dashboard/cloud-account";
+import { GlobalFilterBar } from "@/components/dashboard/global-filter-bar";
 import { KcodeConfigView } from "@/components/dashboard/kcode-config-view";
 import { ModelPresetsView } from "@/components/dashboard/model-presets-view";
+import { OverviewPage } from "@/components/dashboard/overview-page";
 import { PricingView } from "@/components/dashboard/pricing-view";
-import { CreditBreakdown } from "@/components/dashboard/credit-breakdown";
-import { CustomRangePicker } from "@/components/dashboard/custom-range-picker";
-import { HarnessSelect, SourceStrip } from "@/components/dashboard/harness-switcher";
-import { HarnessComparisonView } from "@/components/dashboard/harness-comparison-view";
-import { ModelAnalysisView } from "@/components/dashboard/model-analysis-view";
 import { RequestLogView } from "@/components/dashboard/request-log-view";
-import { MobileNavigation, MobileTabBar, Sidebar, type DashboardView } from "@/components/dashboard/sidebar";
-import { InstallAppButton } from "@/components/pwa/install-app-button";
+import { MobileNavigation, MobileTabBar, Sidebar, TabletNavigation, type DashboardView } from "@/components/dashboard/sidebar";
 import { StatsView } from "@/components/dashboard/stats-view";
-import { UsageChart, type ChartType } from "@/components/dashboard/usage-chart";
-import { UsageTables, type DetailTab, type LogPageProps } from "@/components/dashboard/usage-tables";
-import { formatUsdCost } from "@/lib/model-pricing";
-import { cn } from "@/lib/utils";
+import type { ChartType } from "@/components/dashboard/usage-chart";
+import type { LogPageProps } from "@/components/dashboard/usage-tables";
+import { InstallAppButton } from "@/components/pwa/install-app-button";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { UsageDashboardController } from "@/lib/usage-dashboard-controller";
+import { cn } from "@/lib/utils";
 import {
   BILLING_OPTIONS,
-  defaultCustomRange,
-  formatCompact,
-  formatCredits,
-  formatCustomRangeLabel,
-  formatPercent,
+  DEFAULT_USAGE_FILTERS,
   formatTime,
-  getHarnessLabel,
-  getTrendGranularity,
   HARNESS_OPTIONS,
   RANGE_OPTIONS,
-  summarizeRecords,
   type BillingFilter,
-  type CreditBreakdownItem,
+  type GroupDimension,
   type HarnessFilter,
   type HarnessId,
   type LogFilters,
   type MetricKey,
   type RangeKey,
+  type RecordSortKey,
+  type SortOrder,
   type UsageQueryFilters,
   type UsageRecordFilters,
   type UsageRecordsPage,
   type UsageStatsView,
-  type UsageSummary,
   type UsageSyncResult,
   type UsageView,
 } from "@/lib/usage";
 
-interface MetricCardProps {
-  label: string;
-  value: string;
-  suffix?: string;
-  hint: string;
-  selected: boolean;
-  onClick: () => void;
-  className?: string;
-  /** 设置后按 Harness 分列展示，替代单一数值。 */
-  breakdown?: CreditBreakdownItem[];
-  detail?: string;
-}
-
-function MetricCard({
-  label,
-  value,
-  suffix,
-  hint,
-  selected,
-  onClick,
-  className,
-  breakdown,
-  detail,
-}: MetricCardProps) {
-  return (
-    <button
-      type="button"
-      title={hint}
-      aria-pressed={selected}
-      onClick={onClick}
-      className={cn(
-        "panel relative min-w-0 px-5 py-4 text-left transition-colors hover:bg-muted/30",
-        selected && "border-primary-border bg-accent/60",
-        className,
-      )}
-    >
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        {label}
-        <CircleHelp className="size-3 opacity-60" />
-      </div>
-      {breakdown ? (
-        <CreditBreakdown items={breakdown} className="mt-2.5 font-mono text-[15px] font-semibold" />
-      ) : (
-        <div className="mt-2.5 flex min-w-0 items-baseline gap-2">
-          <span className="truncate font-mono text-[27px] font-semibold leading-none tracking-[-0.025em] tabular-nums">
-            {value}
-          </span>
-          {suffix && <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{suffix}</span>}
-        </div>
-      )}
-      <div className="mt-2 min-h-4 truncate text-[11px] text-muted-foreground">{detail ?? " "}</div>
-    </button>
-  );
-}
-
-const BACKGROUND_REQUEST_NOTE =
-  "Qoder 的 auto-mode 分类器、会话标题、compact 等后台请求不写入本地会话，未计入";
-
-/** 设置弹窗里各 Harness 数据源与环境变量的兜底说明。 */
-const HARNESS_SOURCE_HINTS: Record<
-  string,
-  { source: string; envHint: string }
-> = {
-  codebuddy: {
-    source: "~/.codebuddy/projects",
-    envHint: "CODEBUDDY_DATA_DIR 指定其他 projects 目录，或 CODEBUDDY_CONFIG_DIR 指定配置根目录",
-  },
-  workbuddy: {
-    source: "~/.workbuddy/projects",
-    envHint: "WORKBUDDY_DATA_DIR 或 WORKBUDDY_CONFIG_DIR 指定其他 .workbuddy 配置根目录",
-  },
-  qoder: {
-    source: "~/.qoder-cn/projects",
-    envHint: "QODER_DATA_DIR 指定其他 projects 目录，或 QODERCN_CONFIG_DIR 指定配置根目录",
-  },
-  zcode: {
-    source: "~/.zcode/cli/db/db.sqlite",
-    envHint: "ZCODE_DATA_DIR 指定其他 .zcode 根目录；也跟随 ZCODE_SESSION_DB_PATH 与 cli/config.json",
-  },
-  kcode: {
-    source: "~/.kimi-code/sessions",
-    envHint: "KIMI_CODE_HOME 环境变量指定其他 .kimi-code 根目录（其下需有 sessions）",
-  },
-  claude: {
-    source: "~/.claude/projects",
-    envHint: "CLAUDE_CONFIG_DIR 环境变量指定其他 .claude 根目录（其下需有 projects）",
-  },
-  codex: {
-    source: "~/.codex/sessions",
-    envHint: "CODEX_HOME 环境变量指定其他 .codex 根目录（其下需有 sessions）",
-  },
-  antigravity: {
-    source: "~/.gemini/antigravity/brain",
-    envHint: "ANTIGRAVITY_DATA_DIR 指定其他 Antigravity 数据根目录（其下需有 brain）",
-  },
-  dsh: {
-    source: "~/.dsh/sessions",
-    envHint: "DSH_HOME 环境变量指定其他 .dsh 根目录（其下需有 sessions）",
-  },
-  pidesktop: {
-    source: "~/.pi-desktop/sessions",
-    envHint: "PI_DESKTOP_DATA_DIR 指定其他数据根目录（其下需有 sessions，亦跟随应用内存储位置设置）",
-  },
-  devin: {
-    source: "Windows: %APPDATA%/devin/cli/sessions.db；macOS/Linux: ~/.local/share/devin/cli/sessions.db",
-    envHint:
-      "DEVIN_DATA_DIR 指定其他数据根目录（其下需有 cli/sessions.db）；亦跟随官方 DEVIN_SESSIONS_DIR（Windows 另支持 DEVIN_CONFIG_HOME）",
-  },
+const viewTitles: Record<DashboardView, { title: string; subtitle: string }> = {
+  overview: { title: "用量概览", subtitle: "这段时间用了多少、如何变化、主要由什么构成" },
+  logs: { title: "请求日志", subtitle: "定位某一次请求，支持全量排序、分页、详情和导出" },
+  analysis: { title: "用量分析", subtitle: "模型、项目、供应商和 Harness 共用一套排行与下钻" },
+  calendar: { title: "用量日历", subtitle: "独立浏览全部历史；Harness／项目／供应商／模型／计费筛选仍然生效" },
+  pricing: { title: "模型价格", subtitle: "管理本地模型价格目录" },
+  balance: { title: "余额查询", subtitle: "查询供应商账户与套餐余额" },
+  presets: { title: "模型预设", subtitle: "管理可复用的模型配置" },
+  kcode: { title: "Kimi Code 配置", subtitle: "管理 Kimi Code 供应商与模型" },
 };
 
-function getChartNotice(
-  metric: MetricKey,
-  summary: UsageSummary,
-  harness: HarnessFilter,
-): { title: string; description: string } | null {
-  if (metric === "credits" && summary.mixedCreditUnits) {
-    return {
-      title: "不同 Harness 的 Credits 无法合并",
-      description: `${summary.creditsByHarness.map((item) => item.label).join("、")} 的 Credits 不是同一计量单位，请切换到单个 Harness 查看 Credits 趋势。`,
-    };
-  }
-  if (
-    (metric === "tokens" && !summary.hasTokens) ||
-    (metric === "cacheRate" && summary.cacheableInputTokens === 0)
-  ) {
-    return {
-      title: "当前范围没有可用的 Token 数据",
-      description:
-        harness === "qoder"
-          ? "Qoder 当前本地日志只报告 Credits 和请求信息，Token 字段未提供有效数值。"
-          : "切换到 Credits 或请求数查看趋势，或选择包含 Token 记录的其他 Harness。",
-    };
-  }
-  return null;
-}
-
-const viewTitles: Record<DashboardView, { title: string }> = {
-  overview: { title: "用量统计" },
-  stats: { title: "统计面板" },
-  logs: { title: "请求日志" },
-  models: { title: "模型分析" },
-  projects: { title: "项目统计" },
-  harnesses: { title: "Harness 对比" },
-  pricing: { title: "模型价格" },
-  balance: { title: "余额查询" },
-  presets: { title: "模型预设" },
-  kcode: { title: "Kimi Code 配置" },
-};
+const recordSortKeys = new Set<RecordSortKey>(["timestamp", "harness", "project", "model", "inputTokens", "outputTokens", "cacheReadTokens", "totalTokens", "costUsd", "speed", "firstToken", "credits", "status"]);
+const dimensions = new Set<GroupDimension>(["model", "project", "provider", "harness"]);
+const viewIds = new Set<DashboardView>(["overview", "logs", "analysis", "calendar", "pricing", "balance", "presets", "kcode"]);
 
 function usageQuerySearch(filters: UsageRecordFilters, extra: Record<string, string> = {}): string {
   return new URLSearchParams({
     range: filters.range,
-    ...(filters.range === "custom" && filters.start !== undefined && filters.end !== undefined
-      ? { start: String(filters.start), end: String(filters.end) }
-      : {}),
+    ...(filters.range === "custom" && filters.start !== undefined && filters.end !== undefined ? { start: String(filters.start), end: String(filters.end) } : {}),
     harness: filters.harness,
     project: filters.project,
     provider: filters.provider,
@@ -242,9 +76,7 @@ function usageQuerySearch(filters: UsageRecordFilters, extra: Record<string, str
 }
 
 async function fetchUsageView(filters: UsageQueryFilters): Promise<UsageView> {
-  const response = await fetch(`/api/usage/query?${usageQuerySearch(filters)}`, {
-    cache: "no-store",
-  });
+  const response = await fetch(`/api/usage/query?${usageQuerySearch(filters)}`, { cache: "no-store" });
   if (!response.ok) throw new Error("读取用量统计失败");
   return (await response.json()) as UsageView;
 }
@@ -253,22 +85,17 @@ async function fetchUsageRecordsPage(
   filters: UsageRecordFilters,
   page: number,
   pageSize: number,
+  sort: RecordSortKey,
+  order: SortOrder,
 ): Promise<UsageRecordsPage> {
-  const response = await fetch(
-    `/api/usage/records?${usageQuerySearch(filters, { page: String(page), pageSize: String(pageSize) })}`,
-    { cache: "no-store" },
-  );
+  const response = await fetch(`/api/usage/records?${usageQuerySearch(filters, { page: String(page), pageSize: String(pageSize), sort, order })}`, { cache: "no-store" });
   if (!response.ok) throw new Error("读取请求日志失败");
   return (await response.json()) as UsageRecordsPage;
 }
 
-// 统计面板用内置日历做时间导航，始终拉全量数据，与上方时间范围筛选解耦。
 async function fetchUsageStats(filters: UsageQueryFilters): Promise<UsageStatsView> {
-  const response = await fetch(
-    `/api/usage/stats?${usageQuerySearch({ ...filters, range: "all" })}`,
-    { cache: "no-store" },
-  );
-  if (!response.ok) throw new Error("读取用量统计失败");
+  const response = await fetch(`/api/usage/stats?${usageQuerySearch({ ...filters, range: "all", start: undefined, end: undefined })}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("读取用量日历失败");
   return (await response.json()) as UsageStatsView;
 }
 
@@ -276,103 +103,164 @@ async function syncUsageResult(harness?: HarnessId): Promise<UsageSyncResult> {
   const response = await fetch("/api/usage/sync", {
     method: "POST",
     cache: "no-store",
-    ...(harness === undefined
-      ? {}
-      : {
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ harness }),
-        }),
+    ...(harness === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify({ harness }) }),
   });
   if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as
-      | { detail?: string; error?: string }
-      | null;
+    const payload = (await response.json().catch(() => null)) as { detail?: string; error?: string } | null;
     throw new Error(payload?.detail ?? payload?.error ?? "同步用量数据失败");
   }
   return (await response.json()) as UsageSyncResult;
 }
 
+function dashboardUrl({
+  view,
+  filters,
+  dimension,
+  sort,
+  order,
+  page,
+  pageSize,
+  logFilters,
+}: {
+  view: DashboardView;
+  filters: UsageQueryFilters;
+  dimension: GroupDimension;
+  sort: RecordSortKey;
+  order: SortOrder;
+  page: number;
+  pageSize: number;
+  logFilters: LogFilters;
+}): string {
+  const params = new URLSearchParams({
+    view,
+    range: filters.range,
+    harness: filters.harness,
+    project: filters.project,
+    provider: filters.provider,
+    model: filters.model,
+    billing: filters.billing,
+  });
+  if (filters.range === "custom" && filters.start !== undefined && filters.end !== undefined) {
+    params.set("start", String(filters.start));
+    params.set("end", String(filters.end));
+  }
+  if (view === "analysis") params.set("dimension", dimension);
+  if (view === "logs") {
+    params.set("sort", sort);
+    params.set("order", order);
+    if (page > 0) params.set("page", String(page));
+    if (pageSize !== 20) params.set("pageSize", String(pageSize));
+    if (logFilters.status) params.set("status", logFilters.status);
+  }
+  return `/?${params.toString()}`;
+}
+
+const HARNESS_SOURCE_HINTS: Record<string, { source: string; envHint: string }> = {
+  codebuddy: { source: "~/.codebuddy/projects", envHint: "CODEBUDDY_DATA_DIR 或 CODEBUDDY_CONFIG_DIR" },
+  workbuddy: { source: "~/.workbuddy/projects", envHint: "WORKBUDDY_DATA_DIR 或 WORKBUDDY_CONFIG_DIR" },
+  qoder: { source: "~/.qoder-cn/projects", envHint: "QODER_DATA_DIR 或 QODERCN_CONFIG_DIR" },
+  zcode: { source: "~/.zcode/cli/db/db.sqlite", envHint: "ZCODE_DATA_DIR 或 ZCODE_SESSION_DB_PATH" },
+  kcode: { source: "~/.kimi-code/sessions", envHint: "KIMI_CODE_HOME" },
+  claude: { source: "~/.claude/projects", envHint: "CLAUDE_CONFIG_DIR" },
+  codex: { source: "~/.codex/sessions", envHint: "CODEX_HOME" },
+  antigravity: { source: "~/.gemini/antigravity/brain", envHint: "ANTIGRAVITY_DATA_DIR" },
+  dsh: { source: "~/.dsh/sessions", envHint: "DSH_HOME" },
+  pidesktop: { source: "~/.pi-desktop/sessions", envHint: "PI_DESKTOP_DATA_DIR" },
+  devin: { source: "Windows: %APPDATA%/devin/cli/sessions.db；macOS/Linux: ~/.local/share/devin/cli/sessions.db", envHint: "DEVIN_DATA_DIR 或 DEVIN_SESSIONS_DIR" },
+};
+
 export function UsageDashboard() {
-  const [controller] = useState(
-    () =>
-      new UsageDashboardController({
-        fetchView: fetchUsageView,
-        fetchRecords: fetchUsageRecordsPage,
-        fetchStats: fetchUsageStats,
-        syncUsage: syncUsageResult,
-      }),
-  );
+  const [controller] = useState(() => new UsageDashboardController({ fetchView: fetchUsageView, fetchRecords: fetchUsageRecordsPage, fetchStats: fetchUsageStats, syncUsage: syncUsageResult }));
   const [dashboardState, setDashboardState] = useState(controller.getState);
-  const {
-    view: viewSection,
-    records: recordsSection,
-    stats: statsSection,
-    syncing,
-    refreshing,
-    harnessSyncing,
-    lastSyncedAt,
-    syncError,
-  } = dashboardState;
+  const { view: viewSection, records: recordsSection, stats: statsSection, syncing, refreshing, lastSyncedAt, syncError } = dashboardState;
   const view = viewSection.data;
-  const [range, setRange] = useState<RangeKey>("today");
-  const [customRange, setCustomRange] = useState<{ start: number; end: number } | null>(null);
-  const [harness, setHarness] = useState<HarnessFilter>("all");
-  const [project, setProject] = useState("all");
-  const [provider, setProvider] = useState("all");
-  const [model, setModel] = useState("all");
-  const [billing, setBilling] = useState<BillingFilter>("all");
+  const [filters, setFilters] = useState<UsageQueryFilters>(DEFAULT_USAGE_FILTERS);
   const [logFilters, setLogFilters] = useState<LogFilters>({});
   const [metric, setMetric] = useState<MetricKey>("tokens");
   const [chartType, setChartType] = useState<ChartType>("bar");
-  const [tab, setTab] = useState<DetailTab>("models");
-  const [viewName, setView] = useState<DashboardView>("overview");
+  const [dimension, setDimension] = useState<GroupDimension>("model");
+  const [viewName, setViewName] = useState<DashboardView>("overview");
+  const [recordSort, setRecordSort] = useState<{ sort: RecordSortKey; order: SortOrder }>({ sort: "timestamp", order: "desc" });
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(60_000);
-  // 浅色主题为默认，深色主题为等值替换（见 docs UI 设计稿）。
   const [theme, setTheme] = useState<"dark" | "light">("light");
-
-  const refreshUsage = () => {
-    void controller.refresh();
-  };
+  const [urlReady, setUrlReady] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
     const unsubscribe = controller.subscribe(setDashboardState);
     controller.start();
-    return () => {
-      controller.stop();
-      unsubscribe();
-    };
+    return () => { controller.stop(); unsubscribe(); };
   }, [controller]);
 
   useEffect(() => {
-    controller.setAutoRefresh(autoRefresh);
-  }, [autoRefresh, controller]);
+    const applyUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const legacyViews: Record<string, DashboardView> = { stats: "calendar", models: "analysis", projects: "analysis", harnesses: "analysis" };
+      const requestedView = params.get("view") ?? "overview";
+      const nextView = legacyViews[requestedView] ?? requestedView as DashboardView;
+      if (viewIds.has(nextView)) setViewName(nextView);
+      const requestedDimension = params.get("dimension") as GroupDimension;
+      const legacyDimensions: Record<string, GroupDimension> = { models: "model", projects: "project", providers: "provider", harnesses: "harness" };
+      const nextDimension = legacyDimensions[requestedDimension] ?? requestedDimension;
+      if (dimensions.has(nextDimension)) setDimension(nextDimension);
+      const range = params.get("range") as RangeKey;
+      const nextFilters: UsageQueryFilters = { ...DEFAULT_USAGE_FILTERS };
+      if (RANGE_OPTIONS.some((option) => option.value === range)) nextFilters.range = range;
+      const harness = params.get("harness") as HarnessFilter;
+      if (harness === "all" || HARNESS_OPTIONS.some((option) => option.id === harness)) nextFilters.harness = harness;
+      for (const key of ["project", "provider", "model"] as const) {
+        const value = params.get(key);
+        if (value && value.length <= 300) nextFilters[key] = value;
+      }
+      const billing = params.get("billing") as BillingFilter;
+      if (BILLING_OPTIONS.some((option) => option.value === billing)) nextFilters.billing = billing;
+      if (nextFilters.range === "custom") {
+        const start = Number(params.get("start"));
+        const end = Number(params.get("end"));
+        if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start < end) {
+          nextFilters.start = start;
+          nextFilters.end = end;
+        } else nextFilters.range = "today";
+      }
+      setFilters(nextFilters);
+      const status = params.get("status");
+      setLogFilters(status === "success" || status === "error" ? { status } : {});
+      const sort = params.get("sort") as RecordSortKey;
+      const order = params.get("order") as SortOrder;
+      const nextSort = recordSortKeys.has(sort) ? sort : "timestamp";
+      const nextOrder = order === "asc" || order === "desc" ? order : "desc";
+      setRecordSort({ sort: nextSort, order: nextOrder });
+      controller.setSort(nextSort, nextOrder);
+      const pageSize = Number(params.get("pageSize") ?? "20");
+      if ([10, 20, 50, 100].includes(pageSize)) controller.setPageSize(pageSize);
+      const page = Number(params.get("page") ?? "0");
+      if (Number.isSafeInteger(page) && page >= 0) controller.setPage(page);
+    };
+    applyUrl();
+    window.addEventListener("popstate", applyUrl);
+    const preferencesTimer = window.setTimeout(() => {
+      try {
+        const savedTheme = localStorage.getItem("y-token-theme");
+        if (savedTheme === "dark" || savedTheme === "light") setTheme(savedTheme);
+        setCollapsed(localStorage.getItem("y-token-sidebar-collapsed") === "true");
+      } catch { /* 使用默认显示偏好。 */ }
+      setUrlReady(true);
+    }, 0);
+    return () => {
+      window.removeEventListener("popstate", applyUrl);
+      window.clearTimeout(preferencesTimer);
+    };
+  }, [controller]);
 
+  useEffect(() => { controller.setAutoRefresh(autoRefresh); }, [autoRefresh, controller]);
   useEffect(() => {
-    void fetch("/api/pricing/models-dev", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ force: false }),
-    }).catch(() => undefined);
+    void fetch("/api/pricing/models-dev", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ force: false }) }).catch(() => undefined);
   }, []);
 
-  // 筛选变化交给控制器统一查询；切换时保留上一份数据（updating 状态）。
-  const filters = useMemo<UsageQueryFilters>(
-    () => ({
-      range,
-      ...(range === "custom" && customRange
-        ? { start: customRange.start, end: customRange.end }
-        : {}),
-      harness,
-      project,
-      provider,
-      model,
-      billing,
-    }),
-    [range, customRange, harness, project, provider, model, billing],
-  );
   const search = logFilters.search?.trim() || undefined;
   const searchPending = search !== controller.getLogFilters().search;
   useEffect(() => {
@@ -381,638 +269,171 @@ export function UsageDashboard() {
     const timer = window.setTimeout(apply, 250);
     return () => window.clearTimeout(timer);
   }, [controller, filters, logFilters.status, search, searchPending]);
-
-  // 统计面板可见时才拉取 /api/usage/stats；离开后停止后台重查。
-  useEffect(() => {
-    controller.setStatsEnabled(viewName === "stats");
-  }, [controller, viewName]);
-
+  useEffect(() => { controller.setStatsEnabled(viewName === "calendar"); }, [controller, viewName]);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.style.colorScheme = theme;
+    try { localStorage.setItem("y-token-theme", theme); } catch { /* 忽略不可用的本地存储。 */ }
   }, [theme]);
+  useEffect(() => {
+    try { localStorage.setItem("y-token-sidebar-collapsed", String(collapsed)); } catch { /* 忽略不可用的本地存储。 */ }
+  }, [collapsed]);
 
-  const loading = viewSection.loading;
-  const emptySummary = useMemo(() => summarizeRecords([]), []);
-  const summary = view?.summary ?? emptySummary;
-  const today = view?.todaySummary ?? emptySummary;
-  const trend = view?.trend ?? [];
-  const chartNotice = view === null ? null : getChartNotice(metric, summary, harness);
-  const activeSources = useMemo(
-    () =>
-      view?.sources.filter((source) => harness === "all" || source.harness === harness) ?? [],
-    [view, harness],
-  );
-  const projects = view?.facets.projects ?? [];
-  const providers = view?.facets.providers ?? [];
-  const models = view?.facets.models ?? [];
-  const filteredCount = view?.filteredCount ?? 0;
+  useEffect(() => {
+    if (!urlReady) return;
+    const url = dashboardUrl({
+      view: viewName,
+      filters,
+      dimension,
+      sort: recordSort.sort,
+      order: recordSort.order,
+      page: recordsSection.data?.page ?? controller.getPage(),
+      pageSize: controller.getPageSize(),
+      logFilters,
+    });
+    window.history.replaceState(null, "", url);
+  }, [urlReady, viewName, filters, dimension, recordSort, recordsSection.data, controller, logFilters]);
+
+  const activeSources = useMemo(() => view?.sources.filter((source) => filters.harness === "all" || source.harness === filters.harness) ?? [], [view, filters.harness]);
   const updating = viewSection.updating || recordsSection.updating || statsSection.updating;
-  const hasData = view !== null;
-  const compactFilters = viewName === "logs" || viewName === "models" || viewName === "harnesses";
+  const availableSources = activeSources.filter((source) => source.sourceAvailable).length;
+  const dataReady = view !== null && view.snapshotAvailable;
 
-  const changeHarness = (next: HarnessFilter) => {
-    setHarness(next);
-    setProject("all");
-    setProvider("all");
-    setModel("all");
-    setMetric(next === "qoder" ? "credits" : "tokens");
+  const navigate = (next: DashboardView, nextFilters = filters, nextDimension = dimension, resetPage = false) => {
+    const page = resetPage ? 0 : recordsSection.data?.page ?? controller.getPage();
+    window.history.pushState(null, "", dashboardUrl({ view: next, filters: nextFilters, dimension: nextDimension, sort: recordSort.sort, order: recordSort.order, page, pageSize: controller.getPageSize(), logFilters }));
+    if (resetPage) controller.setPage(0);
+    setFilters(nextFilters);
+    setDimension(nextDimension);
+    setViewName(next);
+    window.scrollTo(0, 0);
   };
-  const hasFilters =
-    range !== "today" ||
-    harness !== "all" ||
-    project !== "all" ||
-    provider !== "all" ||
-    model !== "all" ||
-    billing !== "all" ||
-    Boolean(search || logFilters.status);
-  const clearFilters = () => {
-    setRange("today");
-    setCustomRange(null);
-    setHarness("all");
-    setProject("all");
-    setProvider("all");
-    setModel("all");
-    setBilling("all");
-    setLogFilters({});
-    setMetric("tokens");
+  const changeRecordSort = (sort: RecordSortKey, order: SortOrder) => {
+    setRecordSort({ sort, order });
+    controller.setSort(sort, order);
   };
-  const changeView = (next: DashboardView) => {
-    setView(next);
-    if (next === "logs" || next === "models" || next === "harnesses") window.scrollTo(0, 0);
-    if (next !== "logs") setLogFilters({});
-    if (next === "projects") setTab("projects");
-    if (next === "overview") setTab("models");
-  };
-  const syncLabel = useMemo(() => {
-    if (syncing) return "正在同步";
-    if (!view && loading) return "首次导入中";
-    if (refreshing) return "后台刷新中";
-    return "立即同步";
-  }, [view, loading, refreshing, syncing]);
+  const resetFilters = () => setFilters(DEFAULT_USAGE_FILTERS);
+  const refreshUsage = () => void controller.refresh();
 
-  const exportCsv = () => {
-    const link = document.createElement("a");
-    link.href = `/api/usage/export?${usageQuerySearch({ ...filters, ...logFilters })}`;
-    link.rel = "noopener";
-    document.documentElement.appendChild(link);
-    link.click();
-    link.remove();
+  const exportCsv = async (includeLogFilters: boolean) => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const localFilters = includeLogFilters ? logFilters : {};
+      const response = await fetch(`/api/usage/export?${usageQuerySearch({ ...filters, ...localFilters }, { sort: recordSort.sort, order: recordSort.order })}`);
+      if (!response.ok) throw new Error("导出失败");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = response.headers.get("Content-Disposition")?.match(/filename="?([^";]+)"?/)?.[1] ?? `ai-harness-usage-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setToast("CSV 导出完成");
+    } catch {
+      setToast("CSV 导出失败，请重试");
+    } finally {
+      setExporting(false);
+      window.setTimeout(() => setToast(null), 2500);
+    }
   };
+
   const logPageProps: LogPageProps = {
     records: recordsSection.data,
     recordsLoading: searchPending || recordsSection.loading || recordsSection.updating,
-    page: controller.getPage(),
+    page: recordsSection.data?.page ?? controller.getPage(),
     pageSize: controller.getPageSize(),
     onPageChange: (page) => controller.setPage(page),
     onPageSizeChange: (pageSize) => controller.setPageSize(pageSize),
-    onExport: exportCsv,
+    onExport: () => void exportCsv(true),
+    sort: recordSort.sort,
+    order: recordSort.order,
+    onSort: changeRecordSort,
   };
+
+  const loadingPanel = <div className="panel p-5"><Skeleton className="h-8 w-72" /><Skeleton className="mt-6 h-10 w-full" />{Array.from({ length: 5 }, (_, index) => <Skeleton key={index} className="mt-3 h-12 w-full" />)}</div>;
+  const emptySnapshot = <div className="panel flex min-h-64 flex-col items-center justify-center px-6 text-center"><Database className="mb-3 size-7 text-muted-foreground/50" /><div className="text-sm font-medium">尚无可显示的用量快照</div><p className="mt-2 max-w-md text-xs leading-5 text-muted-foreground">首次导入尚未完成或导入失败；空数据库不会按 0 条真实记录展示。</p><Button type="button" variant="outline" size="sm" className="mt-4" onClick={refreshUsage}>重新同步</Button></div>;
+
 
   return (
     <div className="flex min-h-screen bg-background">
-      <Sidebar
-        view={viewName}
-        onViewChange={changeView}
-        collapsed={collapsed}
-        onCollapsedChange={setCollapsed}
-        today={today}
-        connected={Boolean(activeSources.some((source) => source.sourceAvailable) && !syncError)}
-      />
-
-      <main className="min-w-0 flex-1 pb-16 lg:pb-0">
-        <header className="flex h-[72px] items-center justify-between gap-4 border-b border-border/60 px-4 sm:px-6">
-          <div className="flex min-w-0 items-baseline gap-3">
-            <h1 className={cn("truncate text-xl font-semibold tracking-tight", compactFilters && "max-sm:whitespace-normal max-sm:text-base")}>{viewTitles[viewName].title}</h1>
-            <p className="hidden shrink-0 text-xs text-muted-foreground md:block">
-              上次同步 {lastSyncedAt === null ? "—" : formatTime(lastSyncedAt)} ·{" "}
-              {view ? `${activeSources.filter((source) => source.sourceAvailable).length}/${activeSources.length || "—"} 来源可用` : "正在连接数据源"}
-            </p>
+      <Sidebar view={viewName} onViewChange={navigate} collapsed={collapsed} onCollapsedChange={setCollapsed} availableSources={availableSources} sourceCount={activeSources.length} connected={availableSources > 0 && !syncError} lastSyncedAt={lastSyncedAt} />
+      <main className="min-w-0 flex-1 pb-20 md:pb-0">
+        <header className="flex min-h-14 items-center justify-between gap-3 border-b border-border/70 px-4 py-2.5 sm:h-16 sm:px-6">
+          <div className="min-w-0">
+            <h1 className="truncate text-lg font-semibold leading-8 tracking-tight sm:text-2xl">{viewTitles[viewName].title}</h1>
+            <p className="hidden truncate text-[11px] text-muted-foreground md:block">{viewTitles[viewName].subtitle}</p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              aria-label="同步数据"
-              title={lastSyncedAt === null ? undefined : `上次同步 ${formatTime(lastSyncedAt)}`}
-              disabled={syncing}
-              onClick={refreshUsage}
-              className="h-8 px-3 text-xs"
-            >
-              <RefreshCw className={cn((refreshing || syncing) && "animate-spin")} />
-              <span className="hidden sm:inline">{syncLabel}</span>
+            <Button type="button" size="sm" aria-label="同步数据" disabled={syncing} onClick={refreshUsage} className="h-9 px-3 text-xs">
+              <RefreshCw className={cn((refreshing || syncing) && "animate-spin")} /><span className="hidden sm:inline">{syncing ? "正在同步" : refreshing ? "后台刷新中" : "立即同步"}</span>
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-              title={theme === "dark" ? "浅色" : "深色"}
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-              className="text-muted-foreground"
-            >
-              {theme === "dark" ? <Sun /> : <Moon />}
-            </Button>
-            <div className="hidden sm:contents">
-              <CloudAccountButton />
-              <InstallAppButton />
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="用量设置"
-              onClick={() => setSettingsOpen(true)}
-              className="text-muted-foreground"
-            >
-              <Settings2 />
-            </Button>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")} className="text-muted-foreground">{theme === "dark" ? <Sun /> : <Moon />}</Button>
+            <div className="hidden sm:contents"><CloudAccountButton /><InstallAppButton /></div>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="用量设置" onClick={() => setSettingsOpen(true)} className="text-muted-foreground"><Settings2 /></Button>
           </div>
         </header>
+        <TabletNavigation view={viewName} onViewChange={navigate} onOpenNavigation={() => setMobileNavigationOpen(true)} />
 
-        <div
-          className={cn(
-            "mx-auto w-full px-4 py-5 sm:px-6 sm:py-6",
-            viewName === "kcode"
-              ? "max-w-[1500px] 2xl:max-w-none"
-              : "max-w-[1500px]",
-          )}
-        >
-          {viewName === "balance" ? (
-            <BalanceView />
-          ) : viewName === "pricing" ? (
-            <PricingView />
-          ) : viewName === "presets" ? (
-            <ModelPresetsView />
-          ) : viewName === "kcode" ? (
-            <KcodeConfigView onOpenPresets={() => changeView("presets")} />
-          ) : (
-          <>
-          <div className="mb-5 flex flex-wrap items-center gap-2">
-            <span className="mr-0.5 shrink-0 text-xs text-muted-foreground">筛选</span>
-            {viewName !== "stats" && (
-              <Select
-                value={range}
-                onValueChange={(value) => {
-                  if (value === "custom") {
-                    // 首次进入自定义时给默认窗口（今天 00 时 ～ 23 时），之后沿用上次应用值。
-                    setRange("custom");
-                    setCustomRange((previous) => previous ?? defaultCustomRange());
-                    return;
-                  }
-                  setRange((value as RangeKey | null) ?? "today");
-                }}
-              >
-                <SelectTrigger
-                  className="h-8 max-w-[260px] rounded-full border-border bg-card px-3 text-xs"
-                  aria-label="时间范围"
-                >
-                  <SelectValue>
-                    {`时间：${
-                      range === "custom" && customRange
-                        ? formatCustomRangeLabel(customRange.start, customRange.end)
-                        : RANGE_OPTIONS.find((option) => option.value === range)?.label
-                    }`}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {RANGE_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-
-            {range === "custom" && viewName !== "stats" && (
-              <CustomRangePicker value={customRange} onApply={setCustomRange} />
-            )}
-
-            <HarnessSelect value={harness} sources={view?.sources ?? []} loading={!view} onChange={changeHarness} />
-
-            <Select value={project} onValueChange={(value) => setProject(value ?? "all")}>
-              <SelectTrigger className="h-8 max-w-[200px] rounded-full border-border bg-card px-3 text-xs" aria-label="项目筛选">
-                <SelectValue placeholder="项目：全部">{`项目：${project === "all" ? "全部" : project}`}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部项目</SelectItem>
-                {projects.map((item) => (
-                  <SelectItem key={item} value={item}>{item}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={provider}
-              onValueChange={(value) => {
-                setProvider(value ?? "all");
-                setModel("all");
-              }}
-            >
-              <SelectTrigger className="h-8 max-w-[200px] rounded-full border-border bg-card px-3 text-xs" aria-label="供应商筛选">
-                <SelectValue placeholder="供应商：全部">{`供应商：${provider === "all" ? "全部" : provider}`}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部供应商</SelectItem>
-                {providers.map((item) => (
-                  <SelectItem key={item} value={item}>{item}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select value={model} onValueChange={(value) => setModel(value ?? "all")}>
-              <SelectTrigger className="h-8 max-w-[240px] rounded-full border-border bg-card px-3 text-xs" aria-label="模型筛选">
-                <SelectValue placeholder="模型：全部">{`模型：${model === "all" ? "全部" : model}`}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部模型</SelectItem>
-                {models.map((item) => (
-                  <SelectItem key={item} value={item}>
-                    <span className="font-mono text-xs">{item}</span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={billing}
-              onValueChange={(value) => setBilling((value as BillingFilter | null) ?? "all")}
-            >
-              <SelectTrigger className="h-8 max-w-[180px] rounded-full border-border bg-card px-3 text-xs" aria-label="计费状态筛选">
-                <SelectValue>{`计费：${BILLING_OPTIONS.find((option) => option.value === billing)?.label ?? "全部"}`}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {BILLING_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            {hasFilters && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={clearFilters}
-                className="h-8 text-xs text-primary"
-              >
-                <FilterX /> 清除筛选
-              </Button>
-            )}
-            {harness !== "all" && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label={`仅同步 ${getHarnessLabel(harness)}`}
-                title={`只重新扫描 ${getHarnessLabel(harness)} 的本地会话，其他 Harness 数据保持不变`}
-                disabled={harnessSyncing.includes(harness)}
-                onClick={() => void controller.refreshHarness(harness)}
-                className="h-8 rounded-full bg-card px-3 text-xs"
-              >
-                <RefreshCw className={cn(harnessSyncing.includes(harness) && "animate-spin")} />
-                {harnessSyncing.includes(harness) ? "正在同步" : `仅同步 ${getHarnessLabel(harness)}`}
-              </Button>
-            )}
-            <div className="ml-auto hidden items-center gap-1.5 text-[11px] text-muted-foreground lg:flex">
-              {updating && <RefreshCw className="size-3 animate-spin" />}
-              命中 {filteredCount.toLocaleString("zh-CN")} 条
-            </div>
-          </div>
-
-          {!view && loading && (
-            <div className="mb-4 rounded-lg border border-sky-500/20 bg-sky-500/[0.06] px-4 py-3 text-xs leading-5 text-sky-500">
-              首次导入正在后台 worker 中进行，页面与其他本地 API 无需等待扫描完成。导入成功后会显示真实用量；空数据库不会按 0 条真实记录展示。
-            </div>
-          )}
-
-          {syncError && (
-            <div className="mb-4 flex items-center gap-3 rounded-lg border border-red-500/25 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-              <CircleAlert className="size-4 shrink-0" />
-              <span className="flex-1">{syncError}，请检查本地数据目录和数据库状态。</span>
-              <Button type="button" variant="ghost" size="sm" onClick={refreshUsage}>
-                重试
-              </Button>
-            </div>
-          )}
-
-          {viewSection.error && (
-            <div className="mb-4 flex items-center gap-3 rounded-lg border border-red-500/25 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-              <CircleAlert className="size-4 shrink-0" />
-              <span className="flex-1">{viewSection.error}，请检查本地数据库状态。</span>
-              <Button type="button" variant="ghost" size="sm" onClick={refreshUsage}>
-                重试
-              </Button>
-            </div>
-          )}
-
-          {recordsSection.error && (
-            <div role="alert" className="mb-4 flex items-center gap-3 rounded-lg border border-red-500/25 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-              <CircleAlert className="size-4 shrink-0" />
-              <span className="flex-1">{recordsSection.error}，请求日志可能不是最新数据。</span>
-              <Button type="button" variant="ghost" size="sm" onClick={refreshUsage}>
-                重试
-              </Button>
-            </div>
-          )}
-
-          {statsSection.error && (
-            <div role="alert" className="mb-4 flex items-center gap-3 rounded-lg border border-red-500/25 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-              <CircleAlert className="size-4 shrink-0" />
-              <span className="flex-1">{statsSection.error}，统计面板可能不是最新数据。</span>
-              <Button type="button" variant="ghost" size="sm" onClick={refreshUsage}>
-                重试
-              </Button>
-            </div>
-          )}
-
-          {hasData && activeSources.some((source) => !source.sourceAvailable) && (
-            <div className="mb-4 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] px-4 py-3 text-xs leading-5 text-amber-500">
-              未找到 {activeSources.filter((source) => !source.sourceAvailable).map((source) => getHarnessLabel(source.harness)).join("、")} 的数据目录；其他 Harness 的统计不受影响。
-            </div>
-          )}
-
-          {viewName === "overview" && (
+        <div className="mx-auto w-full max-w-[1600px] px-4 py-5 sm:px-6 sm:py-6">
+          {viewName === "balance" ? <BalanceView /> : viewName === "pricing" ? <PricingView /> : viewName === "presets" ? <ModelPresetsView /> : viewName === "kcode" ? <KcodeConfigView onOpenPresets={() => navigate("presets")} /> : (
             <>
-              {loading ? (
-                <div className="mb-5 grid grid-cols-2 gap-3 xl:grid-cols-4">
-                  {Array.from({ length: 4 }, (_, index) => (
-                    <div key={index} className="panel p-5">
-                      <Skeleton className="h-3 w-16" />
-                      <Skeleton className="mt-4 h-7 w-24" />
-                      <Skeleton className="mt-3 h-3 w-32" />
-                    </div>
-                  ))}
-                </div>
-              ) : !hasData || !view.snapshotAvailable ? (
-                <div className="panel mb-5 flex min-h-32 flex-col items-center justify-center px-6 py-8 text-center">
-                  <Database className="mb-3 size-6 text-muted-foreground/50" />
-                  <div className="text-sm font-medium">尚无可显示的用量快照</div>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    首次导入失败或尚未完成，不会将缺失数据显示为真实的 0 条用量。
-                  </p>
-                </div>
-              ) : (
-                <div className="mb-5 grid grid-cols-2 gap-3 xl:grid-cols-4">
-                  <MetricCard
-                    label="总请求数"
-                    value={summary.requests.toLocaleString("zh-CN")}
-                    detail={
-                      summary.requests > 0
-                        ? `成功率 ${formatPercent(summary.successRate)} · 失败 ${
-                            summary.requests - Math.round(summary.requests * summary.successRate)
-                          }`
-                        : "当前时段没有请求"
-                    }
-                    hint={`按上游请求 ID 去重后的本地模型调用次数；${BACKGROUND_REQUEST_NOTE}`}
-                    selected={metric === "requests"}
-                    onClick={() => setMetric("requests")}
-                  />
-                  <MetricCard
-                    label="总 Tokens"
-                    value={summary.hasTokens ? formatCompact(summary.tokens) : "—"}
-                    detail={
-                      summary.hasTokens
-                        ? `↑${formatCompact(summary.inputTokens)} 输入 · ↓${formatCompact(summary.outputTokens)} 输出`
-                        : "该来源未上报 Token 用量"
-                    }
-                    hint={
-                      summary.hasTokens
-                        ? "按各 Harness 的输入与缓存语义归一统计，不重复计数"
-                        : "当前本地日志未提供有效 Token 数值"
-                    }
-                    selected={metric === "tokens"}
-                    onClick={() => setMetric("tokens")}
-                  />
-                  <MetricCard
-                    label="估算成本"
-                    value={formatUsdCost(summary.costUsd, summary.hasCost)}
-                    suffix={summary.hasCost ? "usd" : undefined}
-                    detail={
-                      summary.unpricedRequests > 0
-                        ? `*${summary.unpricedRequests} 条未定价，为已定价下限`
-                        : "全部命中本地价格表"
-                    }
-                    hint="按本地模型价格目录与 Token 用量估算的美元成本；找不到价格的请求不计入，不是供应商账单"
-                    selected={metric === "cost"}
-                    onClick={() => setMetric("cost")}
-                  />
-                  <MetricCard
-                    label="计费 Credits"
-                    value={formatCredits(summary.credits, summary.hasCredit)}
-                    suffix={summary.hasCredit && !summary.mixedCreditUnits ? "credits" : undefined}
-                    breakdown={summary.mixedCreditUnits ? summary.creditsByHarness : undefined}
-                    detail={
-                      summary.mixedCreditUnits
-                        ? "跨 Harness 单位不同，按来源分列"
-                        : summary.unbilledCredits > 0
-                          ? `另有 ${formatCredits(summary.unbilledCredits)} 未计费`
-                          : undefined
-                    }
-                    hint={`只计入服务端标记为计费的请求，不计费请求的报告值单列，不代表美元金额${
-                      summary.mixedCreditUnits ? "；不同 Harness 的 Credits 单位不同，分别列出" : ""
-                    }；${BACKGROUND_REQUEST_NOTE}`}
-                    selected={metric === "credits"}
-                    onClick={() => setMetric("credits")}
-                  />
-                </div>
-              )}
+              <GlobalFilterBar filters={filters} facets={view?.facets ?? { harnesses: [], projects: [], providers: [], models: [] }} sources={view?.sources ?? []} filteredCount={view?.summary.requests ?? 0} loading={!view} updating={updating} calendar={viewName === "calendar"} showCount={viewName !== "logs"} onChange={setFilters} onReset={resetFilters} />
+              <div className="mb-4 flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
+                <span>{lastSyncedAt ? `上次同步 ${formatTime(lastSyncedAt)}` : "正在连接本地数据"}</span>
+                {updating && <span className="inline-flex items-center gap-1.5"><RefreshCw className="size-3 animate-spin" />更新中</span>}
+              </div>
+              {syncError && <div role="alert" className="mb-4 flex items-center gap-3 rounded-lg border border-danger/25 bg-danger-surface px-4 py-3 text-xs text-danger"><CircleAlert className="size-4 shrink-0" /><span className="flex-1">{syncError}，请检查本地数据目录。</span><Button type="button" variant="ghost" size="sm" onClick={refreshUsage}>重试</Button></div>}
+              {viewSection.error && <div role="alert" className="mb-4 flex items-center gap-3 rounded-lg border border-danger/25 bg-danger-surface px-4 py-3 text-xs text-danger"><CircleAlert className="size-4 shrink-0" /><span className="flex-1">{viewSection.error}，已保留上一份可用数据。</span><Button type="button" variant="ghost" size="sm" onClick={refreshUsage}>重试</Button></div>}
+              {recordsSection.error && <div role="alert" className="mb-4 flex items-center gap-3 rounded-lg border border-danger/25 bg-danger-surface px-4 py-3 text-xs text-danger"><CircleAlert className="size-4 shrink-0" /><span className="flex-1">{recordsSection.error}，请求日志可能不是最新数据。</span><Button type="button" variant="ghost" size="sm" onClick={refreshUsage}>重试</Button></div>}
+              {statsSection.error && viewName === "calendar" && <div role="alert" className="mb-4 flex items-center gap-3 rounded-lg border border-danger/25 bg-danger-surface px-4 py-3 text-xs text-danger"><CircleAlert className="size-4 shrink-0" /><span className="flex-1">{statsSection.error}，日历可能不是最新数据。</span><Button type="button" variant="ghost" size="sm" onClick={refreshUsage}>重试</Button></div>}
+              {dataReady && activeSources.some((source) => !source.sourceAvailable) && <div className="mb-4 rounded-lg border border-warning/25 bg-warning-surface px-4 py-3 text-xs text-warning">未找到 {activeSources.filter((source) => !source.sourceAvailable).map((source) => source.harness).join("、")} 的数据目录；其他来源不受影响。<button type="button" className="ml-2 underline" onClick={() => setSettingsOpen(true)}>检查数据源</button></div>}
+              {dataReady && view.summary.unpricedRequests > 0 && viewName === "overview" && <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-warning/25 bg-warning-surface px-4 py-3 text-xs text-warning"><span>{view.summary.unpricedRequests} 条请求未定价，成本为已定价部分下限。</span><button type="button" className="shrink-0 underline" onClick={() => navigate("pricing")}>打开模型价格</button></div>}
 
-              {hasData && view.snapshotAvailable && (
-                <section className="panel mb-5 overflow-hidden" aria-label="用量趋势">
-                  {chartNotice ? (
-                    <>
-                      <div className="flex h-12 items-center border-b border-border/70 px-4 sm:px-5">
-                        <h2 className="text-[15px] font-semibold">用量趋势</h2>
-                      </div>
-                      <div className="flex h-[248px] flex-col items-center justify-center px-6 text-center">
-                        <CircleHelp className="mb-3 size-7 text-muted-foreground/50" strokeWidth={1.5} />
-                        <div className="text-sm font-medium">{chartNotice.title}</div>
-                        <p className="mt-1.5 max-w-md text-xs leading-5 text-muted-foreground">
-                          {chartNotice.description}
-                        </p>
-                      </div>
-                    </>
-                  ) : (
-                    <UsageChart
-                      data={trend}
-                      metric={metric}
-                      onMetricChange={setMetric}
-                      granularity={getTrendGranularity(range, customRange?.start, customRange?.end)}
-                      chartType={chartType}
-                      onChartTypeChange={setChartType}
-                    />
-                  )}
-                </section>
-              )}
-
-              {hasData && view.snapshotAvailable && (
-                <SourceStrip
-                  sources={activeSources}
-                  loading={!view}
-                  onSelect={changeHarness}
+              {viewSection.loading && !view ? loadingPanel : !dataReady ? emptySnapshot : viewName === "overview" ? (
+                <OverviewPage
+                  view={view}
+                  filters={filters}
+                  metric={metric}
+                  chartType={chartType}
+                  updating={viewSection.updating}
+                  onMetricChange={setMetric}
+                  onChartTypeChange={setChartType}
+                  onFiltersChange={setFilters}
+                  onSourceAnalysis={(id) => navigate("analysis", { ...filters, harness: id }, "harness", true)}
+                  onAllSources={() => navigate("analysis", filters, "harness")}
+                  onModelLogs={(model) => navigate("logs", { ...filters, model }, dimension, true)}
+                  onModelAnalysis={(model) => navigate("analysis", model === "all" ? filters : { ...filters, model }, "model")}
                 />
+              ) : viewName === "logs" ? (
+                <RequestLogView {...logPageProps} summary={view.summary} trend={view.trend} filters={logFilters} onChange={setLogFilters} exporting={exporting} onSameModel={(model) => setFilters({ ...filters, model })} onSameSession={(sessionId) => setLogFilters({ ...logFilters, search: sessionId })} />
+              ) : viewName === "analysis" ? (
+                <AnalysisView groups={view.groups} dimension={dimension} onDimensionChange={setDimension} onExport={() => void exportCsv(false)} onLogs={(nextDimension, key) => navigate("logs", { ...filters, [nextDimension]: key }, dimension, true)} />
+              ) : statsSection.loading && statsSection.data === null ? loadingPanel : (
+                <StatsView stats={statsSection.data} onViewDayLogs={(day) => {
+                  const start = new Date(`${day}T00:00:00`).getTime();
+                  navigate("logs", { ...filters, range: "custom", start, end: start + 24 * 60 * 60 * 1000 - 1 }, dimension, true);
+                }} />
               )}
+              <footer className="mt-5 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1.5"><Database className="size-3" />数据仅在本机读取，不会上传会话内容</span><span>{view ? `已扫描 ${activeSources.reduce((sum, source) => sum + source.scannedFiles, 0)} 个会话文件${activeSources.some((source) => source.skippedFiles > 0) ? ` · ${activeSources.reduce((sum, source) => sum + source.skippedFiles, 0)} 个读取失败` : ""}` : "正在连接本地数据"}{lastSyncedAt && ` · 上次同步 ${formatTime(lastSyncedAt)}`}</span></footer>
             </>
-          )}
-
-          {viewName === "stats" ? (
-            !hasData || !view.snapshotAvailable ? (
-              <div className="panel px-5 py-10 text-center text-sm text-muted-foreground">
-                {view && !view.snapshotAvailable && view.sync.phase === "importing"
-                  ? "首次导入正在进行，完成后会自动展示真实用量。"
-                  : "暂无已提交的用量快照。可点击“同步数据”重试，旧快照（如存在）不会因同步失败被清空。"}
-              </div>
-            ) : statsSection.loading && statsSection.data === null ? (
-              <div className="panel p-5">
-                <Skeleton className="h-8 w-72" />
-                <Skeleton className="mt-6 h-10 w-full" />
-                {Array.from({ length: 5 }, (_, index) => (
-                  <Skeleton key={index} className="mt-3 h-12 w-full" />
-                ))}
-              </div>
-            ) : (
-              <StatsView stats={statsSection.data} />
-            )
-          ) : loading ? (
-            <div className="panel p-5">
-              <Skeleton className="h-8 w-72" />
-              <Skeleton className="mt-6 h-10 w-full" />
-              {Array.from({ length: 5 }, (_, index) => (
-                <Skeleton key={index} className="mt-3 h-12 w-full" />
-              ))}
-            </div>
-          ) : view?.snapshotAvailable && viewName === "logs" ? (
-            <RequestLogView
-              {...logPageProps}
-              summary={summary}
-              trend={trend}
-              filters={logFilters}
-              onChange={setLogFilters}
-            />
-          ) : view?.snapshotAvailable && viewName === "models" ? (
-            <ModelAnalysisView
-              groups={view.groups.model}
-              onExport={exportCsv}
-              onLogs={(key) => {
-                setModel(key);
-                changeView("logs");
-              }}
-            />
-          ) : view?.snapshotAvailable && viewName === "harnesses" ? (
-            <HarnessComparisonView
-              groups={view.groups.harness}
-              onExport={exportCsv}
-              onLogs={(id) => {
-                setHarness(id);
-                changeView("logs");
-              }}
-            />
-          ) : hasData && view.snapshotAvailable ? (
-            <UsageTables
-              {...logPageProps}
-              groups={view.groups}
-              tab={tab}
-              onTabChange={setTab}
-              filteredCount={filteredCount}
-              updating={updating}
-            />
-          ) : (
-            <div className="panel px-5 py-10 text-center text-sm text-muted-foreground">
-              {view && !view.snapshotAvailable && view.sync.phase === "importing"
-                ? "首次导入正在进行，完成后会自动展示真实用量。"
-                : "暂无已提交的用量快照。可点击“同步数据”重试，旧快照（如存在）不会因同步失败被清空。"}
-            </div>
-          )}
-
-          <footer className="mt-5 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground/75">
-            <span className="inline-flex items-center gap-1.5">
-              <Database className="size-3" /> 数据仅在本机读取，不会上传会话内容
-            </span>
-            <span>
-              {view
-                ? `已扫描 ${activeSources.reduce((sum, source) => sum + source.scannedFiles, 0)} 个会话文件${
-                    activeSources.some((source) => source.skippedFiles > 0)
-                      ? ` · ${activeSources.reduce((sum, source) => sum + source.skippedFiles, 0)} 个读取失败`
-                      : ""
-                  }`
-                : "正在连接本地数据"}
-              {lastSyncedAt !== null && ` · 上次同步 ${formatTime(lastSyncedAt)}`}
-            </span>
-          </footer>
-          </>
           )}
         </div>
       </main>
 
-      <MobileTabBar
-        view={viewName}
-        onViewChange={changeView}
-        onOpenNavigation={() => setMobileNavigationOpen(true)}
-      />
-
-      <MobileNavigation
-        view={viewName}
-        onViewChange={changeView}
-        open={mobileNavigationOpen}
-        onOpenChange={setMobileNavigationOpen}
-      />
+      <MobileTabBar view={viewName} onViewChange={navigate} onOpenNavigation={() => setMobileNavigationOpen(true)} />
+      <MobileNavigation view={viewName} onViewChange={navigate} open={mobileNavigationOpen} onOpenChange={setMobileNavigationOpen} />
+      {toast && <div role="status" className="fixed bottom-20 left-1/2 z-[70] -translate-x-1/2 rounded-lg bg-foreground px-4 py-2.5 text-xs text-background shadow-xl md:bottom-6">{toast}</div>}
 
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-[480px]">
-          <DialogHeader>
-            <DialogTitle>用量设置</DialogTitle>
-            <DialogDescription>配置本地日志扫描方式与查看统计口径。</DialogDescription>
-          </DialogHeader>
+        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-[520px]">
+          <DialogHeader><DialogTitle>用量设置</DialogTitle><DialogDescription>配置本地日志扫描方式与查看统计口径。</DialogDescription></DialogHeader>
           <div className="space-y-5 py-1">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <div className="text-sm font-medium">日志扫描间隔</div>
-                <div className="mt-1 text-xs text-muted-foreground">后台增量导入会话；统计视图仅在数据变化后刷新</div>
-              </div>
-              <Select value={String(autoRefresh)} onValueChange={(value) => setAutoRefresh(Number(value))}>
-                <SelectTrigger className="w-[130px]" aria-label="日志扫描间隔">
-                  <SelectValue>
-                    {autoRefresh === 0 ? "关闭" : autoRefresh === 30000 ? "每 30 秒" : autoRefresh === 60000 ? "每 1 分钟" : "每 5 分钟"}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="0">关闭</SelectItem>
-                  <SelectItem value="30000">每 30 秒</SelectItem>
-                  <SelectItem value="60000">每 1 分钟</SelectItem>
-                  <SelectItem value="300000">每 5 分钟</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2.5">
-              <div className="text-xs font-medium text-muted-foreground">本地数据源</div>
-              {HARNESS_OPTIONS.map((option) => {
-                const source = view?.sources.find((candidate) => candidate.harness === option.id);
-                return (
-                  <div key={option.id} className="rounded-lg border border-border/70 bg-muted/20 p-3.5">
-                    <div className="flex items-center justify-between gap-3 text-xs">
-                      <span className="font-medium">{option.label}</span>
-                      <span className={source?.sourceAvailable ? "text-emerald-500" : "text-muted-foreground"}>
-                        {source ? source.sourceAvailable ? `${source.recordCount} 条请求` : "目录不可用" : "等待扫描"}
-                      </span>
-                    </div>
-                    <code className="mt-2 block break-all text-xs leading-5">
-                      {source?.source ?? HARNESS_SOURCE_HINTS[option.id]?.source}
-                    </code>
-                    <p className="mt-2 text-[11px] leading-5 text-muted-foreground">
-                      可通过 {HARNESS_SOURCE_HINTS[option.id]?.envHint}。
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="rounded-lg border border-border/70 p-3.5 text-xs leading-5 text-muted-foreground">
-              <div className="mb-1 font-medium text-foreground">统计说明</div>
-              Credits 采用各 Harness 原始字段，不按美元展示。Qoder 与其自身的会话积分统计一致，只计入服务端标记为计费（billable）的请求，不计费请求的报告值单独显示。不同 Harness 的 Credits 单位不同，全部视图中分别列出。{BACKGROUND_REQUEST_NOTE}，实际扣费以 Qoder 的 /usage 为准。请求按上游 ID 去重。CodeBuddy 输入包含缓存读取，Qoder 输入按不含缓存读写处理。Qoder 当前全零 Token 字段视为未上报，不参与 Token 与缓存统计。ZCode 数据来自其本地 SQLite 用量库（model_usage 表，仅保留最近 30 天），输入含缓存读写，无 Credits 字段；每行对应一次上游请求尝试（含重试），耗时为精确计时。Claude Code 数据来自其本地会话转录（~/.claude/projects，含子 agent 转录），按响应 message ID 去重，输入不含缓存读写，无 Credits 字段；耗时会话日志未记录，按时间戳沿父链估算（含首字等待）。Codex / ChatGPT 数据来自其本地 rollout 会话（~/.codex/sessions 与 archived_sessions，含 .jsonl.zst 压缩形态），优先取每次请求的精确 last_token_usage，输入不含缓存读写（缓存读/写单列），无 Credits 字段；限额刷新重发的重复快照去重，子 agent / 翻页续写按 cc-switch 口径剔除父历史重放，耗时会话日志未记录，按各行时间戳估算（含首字等待）。DeepSeek Harness 数据来自其本地会话日志（~/.dsh/sessions，逐帧压缩的 .jsonl.zstd，含 v3/v4 与子 agent 会话），按响应 message ID 去重（分叉会话复制的前缀不重复计，同目录多版本文件不双算），输入不含缓存读写（缓存读/写单列），无 Credits 字段；耗时按 step/start 到响应事件的时间差估算（含首字等待与重试）。Antigravity 数据来自其本地会话转录（~/.gemini/antigravity/brain 与 ~/.gemini/antigravity-cli/brain），只统计状态为 DONE 的模型响应与压缩检查点；输入不含缓存读取，输出已包含思考，无 Credits 字段；耗时取自原生会话库的首字等待 + 流式时长，压缩检查点不计耗时；模型按会话内的 Model Selection 切换事件继承，缺失时记为未知模型。Pi Desktop 数据来自其本地会话转录（~/.pi-desktop/sessions，含子 agent 会话），按每请求 operationId 去重，输入不含缓存读写（缓存读/写单列），耗时为应用精确计时的响应时长；Credits 仅在供应商上报计费（costStatus=reported）时计入（美元），本地估算成本不计费、以报告值单独显示；失败（error/aborted）请求按零 token 计数；会话转录不含项目信息，项目名只读查询其 pi.sqlite（sessions.project_id → projects.name），库不可读时记为未知项目。
-            </div>
+            <div className="flex items-center justify-between gap-4"><div><div className="text-sm font-medium">日志扫描间隔</div><div className="mt-1 text-xs text-muted-foreground">后台增量导入会话，数据变化后刷新视图</div></div><Select value={String(autoRefresh)} onValueChange={(value) => setAutoRefresh(Number(value))}><SelectTrigger className="w-[130px]" aria-label="日志扫描间隔"><SelectValue>{autoRefresh === 0 ? "关闭" : autoRefresh === 30000 ? "每 30 秒" : autoRefresh === 60000 ? "每 1 分钟" : "每 5 分钟"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="0">关闭</SelectItem><SelectItem value="30000">每 30 秒</SelectItem><SelectItem value="60000">每 1 分钟</SelectItem><SelectItem value="300000">每 5 分钟</SelectItem></SelectContent></Select></div>
+            <div className="space-y-2.5"><div className="text-xs font-medium text-muted-foreground">本地数据源</div>{HARNESS_OPTIONS.map((option) => { const source = view?.sources.find((candidate) => candidate.harness === option.id); return <div key={option.id} className="rounded-lg border border-border/70 bg-muted/20 p-3.5"><div className="flex items-center justify-between gap-3 text-xs"><span className="font-medium">{option.label}</span><span className={source?.sourceAvailable ? "text-success" : "text-muted-foreground"}>{source ? source.sourceAvailable ? `${source.recordCount} 条请求` : "目录不可用" : "等待扫描"}</span></div><code className="mt-2 block break-all text-xs leading-5">{source?.source ?? HARNESS_SOURCE_HINTS[option.id]?.source}</code><p className="mt-2 text-[11px] leading-5 text-muted-foreground">可通过 {HARNESS_SOURCE_HINTS[option.id]?.envHint} 指定数据目录。</p></div>; })}</div>
+            <div className="rounded-lg border border-border/70 p-3.5 text-xs leading-5 text-muted-foreground"><div className="mb-1 font-medium text-foreground">统计说明</div>≈ 表示估算值，— 表示未上报或不可用，* 表示已定价部分下限。Credits 采用各 Harness 原始字段，不跨单位合计。请求按上游 ID 去重；输入、缓存、耗时和首字时间的具体口径以请求详情中的说明为准。</div>
           </div>
         </DialogContent>
       </Dialog>

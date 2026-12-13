@@ -22,6 +22,9 @@ export const records = Array.from({ length: 25 }, (_, index) => {
     hasCredit: true,
     billable: true,
     estimatedDurationMs: 5_000,
+    firstTokenMs: index % 4 === 0 ? undefined : 800 + index * 10,
+    totalCostUsd: index % 3 === 0 ? undefined : Number((0.01 + index * 0.002).toFixed(4)),
+    hasCost: index % 3 !== 0,
     status: "success",
   };
 });
@@ -49,8 +52,8 @@ const group = (key: string) => ({ ...summary, key, lastUsed: records[0].timestam
 
 /** 排名断言需要 Tokens 与请求数排序不一致：kimi 请求多、claude Tokens 多。 */
 const modelGroups = [
-  { ...summary, key: "kimi-k3.1-pro", requests: 13, tokens: 20_150, lastUsed: records[0].timestamp },
-  { ...summary, key: "claude-sonnet-e2e", requests: 12, tokens: 38_750, lastUsed: records[0].timestamp },
+  { ...summary, key: "kimi-k3.1-pro", requests: 13, tokens: 13_750, lastUsed: records[0].timestamp },
+  { ...summary, key: "claude-sonnet-e2e", requests: 12, tokens: 25_000, lastUsed: records[0].timestamp },
 ];
 
 export const usageView = {
@@ -74,7 +77,7 @@ export const usageView = {
       skippedFiles: 0,
       source: "~/.dsh/sessions",
       sourceAvailable: true,
-      recordCount: 13,
+      recordCount: 1300,
     },
     {
       harness: "claude",
@@ -82,7 +85,7 @@ export const usageView = {
       skippedFiles: 0,
       source: "~/.claude/projects",
       sourceAvailable: true,
-      recordCount: 12,
+      recordCount: 1200,
     },
   ],
   scannedFiles: 4,
@@ -118,15 +121,19 @@ export const usageView = {
     },
   ],
   groups: {
-    harness: [group("dsh"), group("claude")],
+    harness: [
+      { ...group("dsh"), requests: 13, tokens: 20_000 },
+      { ...group("claude"), requests: 12, tokens: 18_750 },
+    ],
     provider: [group("DeepSeek"), group("Anthropic")],
     model: modelGroups,
     project: [group("Alpha"), group("Beta")],
   },
   facets: {
-    projects: ["Alpha", "Beta"],
-    providers: ["DeepSeek", "Anthropic"],
-    models: ["kimi-k3.1-pro", "claude-sonnet-e2e"],
+    harnesses: [{ value: "dsh", count: 13 }, { value: "claude", count: 12 }],
+    projects: [{ value: "Alpha", count: 13 }, { value: "Beta", count: 12 }],
+    providers: [{ value: "DeepSeek", count: 13 }, { value: "Anthropic", count: 12 }],
+    models: [{ value: "kimi-k3.1-pro", count: 13 }, { value: "claude-sonnet-e2e", count: 12 }],
   },
   filteredCount: 25,
 };
@@ -355,13 +362,36 @@ export async function mockUsageApi(page: Page, options: UsageMockOptions = {}) {
       options.onRecordsRequest?.(url);
       if (options.failRecords?.()) return json({ error: "读取请求日志失败" }, 500);
       const pageNumber = Number(url.searchParams.get("page") ?? "0");
-      const pageSize = Number(url.searchParams.get("pageSize") ?? "10");
+      const pageSize = Number(url.searchParams.get("pageSize") ?? "20");
+      const sort = url.searchParams.get("sort") ?? "timestamp";
+      const order = url.searchParams.get("order") ?? "desc";
+      const field = sort === "firstToken" ? "firstTokenMs" : sort === "costUsd" ? "totalCostUsd" : sort;
+      const search = url.searchParams.get("search")?.toLowerCase();
+      const status = url.searchParams.get("status");
+      const filtered = records.filter((record) =>
+        (!status || record.status === status) &&
+        (!search || [record.model, record.project, record.requestId, record.sessionId].some((value) => value.toLowerCase().includes(search))),
+      );
+      const sorted = [...filtered].sort((a, b) => {
+        const left = (a as unknown as Record<string, unknown>)[field];
+        const right = (b as unknown as Record<string, unknown>)[field];
+        if (left == null && right != null) return 1;
+        if (left != null && right == null) return -1;
+        let comparison = 0;
+        if (left != null && right != null) {
+          if (typeof left === "string" && typeof right === "string") comparison = left.localeCompare(right);
+          else comparison = Number(left) - Number(right);
+          if (sort === "status") comparison = (a.status === "success" ? 0 : 1) - (b.status === "success" ? 0 : 1);
+          if (order === "desc") comparison = -comparison;
+        }
+        return comparison || b.timestamp - a.timestamp || a.id.localeCompare(b.id);
+      });
       return json({
         revision: 1,
-        total: records.length,
+        total: filtered.length,
         page: pageNumber,
         pageSize,
-        records: records.slice(pageNumber * pageSize, (pageNumber + 1) * pageSize),
+        records: sorted.slice(pageNumber * pageSize, (pageNumber + 1) * pageSize),
       });
     }
     if (url.pathname === "/api/usage/records/detail") {

@@ -175,3 +175,25 @@
   fill: var(--muted);
   opacity: 0.45;
 }
+
+@media (max-width: 767px) {
+  button,
+  [role="button"],
+  [data-slot="select-trigger"],
+  [role="option"],
+  [role="menuitem"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

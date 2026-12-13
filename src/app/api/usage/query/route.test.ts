@@ -79,7 +79,7 @@ describe("M6 查询 API", () => {
       summary: { requests: number };
       todaySummary: { requests: number };
       filteredCount: number;
-      facets: { projects: string[] };
+      facets: { projects: Array<{ value: string; count: number }> };
       groups: { harness: unknown[] };
       trend: unknown[];
     };
@@ -87,7 +87,10 @@ describe("M6 查询 API", () => {
     expect(view.summary.requests).toBe(2);
     expect(view.todaySummary.requests).toBe(2);
     expect(view.filteredCount).toBe(2);
-    expect(view.facets.projects).toEqual(["project-a", "project-old"]);
+    expect(view.facets.projects).toEqual([
+      { value: "project-a", count: 2 },
+      { value: "project-old", count: 0 },
+    ]);
     expect(view.groups.harness.length).toBe(2);
     expect(Array.isArray(view.trend)).toBe(true);
     expect(view.sources).toHaveLength(2);

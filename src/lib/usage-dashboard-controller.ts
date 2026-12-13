@@ -6,6 +6,8 @@ import {
   DEFAULT_USAGE_FILTERS,
   type HarnessId,
   type LogFilters,
+  type RecordSortKey,
+  type SortOrder,
   type UsageQueryFilters,
   type UsageRecordFilters,
   type UsageRecordsPage,
@@ -46,7 +48,13 @@ export interface UsageDashboardDeps {
   /** 服务端聚合视图查询（/api/usage/query）。 */
   fetchView: (filters: UsageQueryFilters) => Promise<UsageView>;
   /** 请求日志分页查询（/api/usage/records）。 */
-  fetchRecords: (filters: UsageRecordFilters, page: number, pageSize: number) => Promise<UsageRecordsPage>;
+  fetchRecords: (
+    filters: UsageRecordFilters,
+    page: number,
+    pageSize: number,
+    sort: RecordSortKey,
+    order: SortOrder,
+  ) => Promise<UsageRecordsPage>;
   /** 统计面板聚合查询（/api/usage/stats）；缺省时统计段保持空。 */
   fetchStats?: (filters: UsageQueryFilters) => Promise<UsageStatsView>;
   /** 触发一次本地同步；返回小结果（revision 等），不携带全部记录。带 harness 时只同步该来源。 */
@@ -112,6 +120,8 @@ export class UsageDashboardController {
   private filters: UsageQueryFilters = DEFAULT_USAGE_FILTERS;
   private logFilters: LogFilters = {};
   private page = 0;
+  private sort: RecordSortKey = "timestamp";
+  private order: SortOrder = "desc";
   private viewGeneration = 0;
   private recordsGeneration = 0;
   private statsGeneration = 0;
@@ -130,7 +140,7 @@ export class UsageDashboardController {
   constructor(deps: UsageDashboardDeps) {
     this.deps = deps;
     this.environment = deps.environment ?? browserDashboardEnvironment;
-    this.pageSize = deps.pageSize ?? 10;
+    this.pageSize = deps.pageSize ?? 20;
     this.minuteInvalidationMs = deps.minuteInvalidationMs ?? 60_000;
     this.syncLoop = new UsageRefreshController(deps.syncUsage, this.environment);
   }
@@ -144,6 +154,11 @@ export class UsageDashboardController {
   getPage = (): number => this.page;
 
   getPageSize = (): number => this.pageSize;
+
+  getSort = (): { sort: RecordSortKey; order: SortOrder } => ({
+    sort: this.sort,
+    order: this.order,
+  });
 
   subscribe = (listener: (state: UsageDashboardState) => void): (() => void) => {
     this.listeners.add(listener);
@@ -245,6 +260,14 @@ export class UsageDashboardController {
     this.fetchRecords();
   };
 
+  setSort = (sort: RecordSortKey, order: SortOrder): void => {
+    if (sort === this.sort && order === this.order) return;
+    this.sort = sort;
+    this.order = order;
+    this.page = 0;
+    this.fetchRecords();
+  };
+
   /** 同步或分钟失效后的重查；保留旧数据。 */
   private refetchQueries(): void {
     this.fetchView();
@@ -336,6 +359,8 @@ export class UsageDashboardController {
     const generation = ++this.recordsGeneration;
     const filters = { ...this.filters, ...this.logFilters };
     const page = this.page;
+    const sort = this.sort;
+    const order = this.order;
     const hasData = this.state.records.data !== null;
     this.patchState({
       records: {
@@ -346,7 +371,7 @@ export class UsageDashboardController {
       },
     });
 
-    void this.deps.fetchRecords(filters, page, this.pageSize).then(
+    void this.deps.fetchRecords(filters, page, this.pageSize, sort, order).then(
       (records) => {
         if (generation !== this.recordsGeneration) return;
         // 筛选已再次变化时丢弃；服务端页码钳制回填到当前页。

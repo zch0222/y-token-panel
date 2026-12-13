@@ -126,7 +126,7 @@ function viewPayload(revision: number): UsageView {
     },
     trend: [],
     groups: { harness: [], provider: [], model: [], project: [] },
-    facets: { projects: [], providers: [], models: [] },
+    facets: { harnesses: [], projects: [], providers: [], models: [] },
     filteredCount: revision,
   };
 }
@@ -154,7 +154,7 @@ function syncPayload(revision: number, changed = false): UsageSyncResult {
   };
 }
 
-function recordsPayload(page: number, total = 30, pageSize = 10): UsageRecordsPage {
+function recordsPayload(page: number, total = 30, pageSize = 20): UsageRecordsPage {
   return {
     revision: 1,
     total,
@@ -214,7 +214,7 @@ describe("UsageDashboardController", () => {
     expect(fetchView).toHaveBeenCalledTimes(1);
     expect(fetchView).toHaveBeenCalledWith(DEFAULT_USAGE_FILTERS);
     expect(fetchRecords).toHaveBeenCalledTimes(1);
-    expect(fetchRecords).toHaveBeenCalledWith(DEFAULT_USAGE_FILTERS, 0, 10);
+    expect(fetchRecords).toHaveBeenCalledWith(DEFAULT_USAGE_FILTERS, 0, 20, "timestamp", "desc");
     expect(syncUsage).toHaveBeenCalledTimes(1);
     // 初始同步 revision 与视图一致：不重查。
     expect(fetchView).toHaveBeenCalledTimes(1);
@@ -288,13 +288,13 @@ describe("UsageDashboardController", () => {
     await flushPromises();
     controller.setPage(2);
     await flushPromises();
-    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 2, 10);
+    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 2, 20, "timestamp", "desc");
 
     revision = 3;
     env.advance(60_000 + 1);
     await flushPromises();
     expect(fetchView.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 2, 10);
+    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 2, 20, "timestamp", "desc");
     expect(controller.getState().view.data?.revision).toBe(3);
     controller.stop();
   });
@@ -371,17 +371,17 @@ describe("UsageDashboardController", () => {
     controller.setFilters(SEVEN_DAYS);
     await flushPromises();
     expect(controller.getPage()).toBe(0);
-    expect(fetchRecords).toHaveBeenLastCalledWith(SEVEN_DAYS, 0, 10);
+    expect(fetchRecords).toHaveBeenLastCalledWith(SEVEN_DAYS, 0, 20, "timestamp", "desc");
 
     // 日志内筛选只重查列表，清除筛选时重置页码，保留时段汇总。
     const viewCalls = fetchView.mock.calls.length;
     const search = { search: "abc", status: "error" } as const;
     controller.setFilters(SEVEN_DAYS, search);
     controller.setPage(1);
-    expect(fetchRecords).toHaveBeenLastCalledWith({ ...SEVEN_DAYS, ...search }, 1, 10);
+    expect(fetchRecords).toHaveBeenLastCalledWith({ ...SEVEN_DAYS, ...search }, 1, 20, "timestamp", "desc");
     controller.setFilters(SEVEN_DAYS);
     await flushPromises();
-    expect(fetchRecords).toHaveBeenLastCalledWith(SEVEN_DAYS, 0, 10);
+    expect(fetchRecords).toHaveBeenLastCalledWith(SEVEN_DAYS, 0, 20, "timestamp", "desc");
     expect(fetchView).toHaveBeenCalledTimes(viewCalls);
     controller.stop();
   });
@@ -405,22 +405,60 @@ describe("UsageDashboardController", () => {
 
     controller.setPage(2);
     await flushPromises();
-    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 2, 10);
+    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 2, 20, "timestamp", "desc");
 
-    controller.setPageSize(20);
+    controller.setPageSize(50);
     await flushPromises();
     expect(controller.getPage()).toBe(0);
-    expect(controller.getPageSize()).toBe(20);
-    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 0, 20);
+    expect(controller.getPageSize()).toBe(50);
+    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 0, 50, "timestamp", "desc");
     expect(controller.getState().records).toMatchObject({
-      data: { page: 0, pageSize: 20 },
+      data: { page: 0, pageSize: 50 },
       loading: false,
       updating: false,
     });
 
     const requestCount = fetchRecords.mock.calls.length;
-    controller.setPageSize(20);
+    controller.setPageSize(50);
     expect(fetchRecords).toHaveBeenCalledTimes(requestCount);
+    controller.stop();
+  });
+
+  it("排序只重查日志并重置页码，旧排序响应不会覆盖新结果", async () => {
+    const env = createEnvironment();
+    const slow = deferred<UsageRecordsPage>();
+    const fetchView = vi.fn(async () => viewPayload(1));
+    const fetchRecords = vi.fn(async (_filters: UsageQueryFilters, page: number, _pageSize: number, sort: string) => {
+      if (sort === "costUsd") return slow.promise;
+      return recordsPayload(page, sort === "totalTokens" ? 42 : 30);
+    });
+    const controller = new UsageDashboardController({
+      fetchView,
+      fetchRecords,
+      syncUsage: async () => syncPayload(1),
+      environment: env.environment,
+      minuteInvalidationMs: Number.MAX_SAFE_INTEGER,
+    });
+    controller.start();
+    await flushPromises();
+    controller.setPage(1);
+    await flushPromises();
+    const viewCalls = fetchView.mock.calls.length;
+
+    controller.setSort("costUsd", "desc");
+    expect(controller.getPage()).toBe(0);
+    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 0, 20, "costUsd", "desc");
+    expect(controller.getState().records.updating).toBe(true);
+    controller.setSort("totalTokens", "asc");
+    await flushPromises();
+    expect(fetchRecords).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, 0, 20, "totalTokens", "asc");
+    expect(controller.getState().records.data?.total).toBe(42);
+    expect(fetchView).toHaveBeenCalledTimes(viewCalls);
+
+    slow.resolve(recordsPayload(0, 99));
+    await flushPromises();
+    expect(controller.getState().records.data?.total).toBe(42);
+    expect(controller.getSort()).toEqual({ sort: "totalTokens", order: "asc" });
     controller.stop();
   });
 

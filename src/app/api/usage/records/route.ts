@@ -13,6 +13,9 @@ export async function GET(request: Request) {
       parsed.value.filters,
       parsed.value.page,
       parsed.value.pageSize,
+      new Date(),
+      parsed.value.sort,
+      parsed.value.order,
     );
     return Response.json(page, {
       headers: {

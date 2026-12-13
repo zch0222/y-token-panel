@@ -30,6 +30,8 @@ import {
 import {
   HARNESS_OPTIONS,
   type HarnessId,
+  type RecordSortKey,
+  type SortOrder,
   type UsageQueryFilters,
   type UsageRecordFilters,
   type UsageRecord,
@@ -2615,34 +2617,26 @@ export class UsageStore {
     return this.readTransaction(() => {
       const sources = this.sourceList();
       const status = this.getStatus();
-      // facets 只随快照 revision/记录数变化；同一 revision 内按
-      // (harness, provider) 复用，提交后下一轮读取新 revision 立刻失效。
+      // 滚动时间范围按分钟失效；其余筛选完整参与缓存键。
       const versionKey = `${status.revision}:${status.recordCount}`;
       if (this.facetsCacheVersion !== versionKey) {
         this.facetsCache.clear();
         this.facetsCacheVersion = versionKey;
       }
       const resolveFacets = (current: UsageQueryFilters): UsageFacets => {
-        const cacheKey = `${current.harness}\u0000${current.provider}`;
+        const timeKey = current.range === "all" || current.range === "custom"
+          ? "fixed"
+          : Math.floor(now.getTime() / 60_000);
+        const cacheKey = `${JSON.stringify(current)}\u0000${timeKey}`;
         const cached = this.facetsCache.get(cacheKey);
-        if (cached !== undefined) {
-          return {
-            projects: [...cached.projects],
-            providers: [...cached.providers],
-            models: [...cached.models],
-          };
-        }
-        const facets = queryFacets(this.db, current);
+        if (cached !== undefined) return structuredClone(cached);
+        const facets = queryFacets(this.db, current, now);
         if (this.facetsCache.size >= UsageStore.MAX_FACETS_CACHE_ENTRIES) {
           const oldest = this.facetsCache.keys().next().value;
           if (oldest !== undefined) this.facetsCache.delete(oldest);
         }
         this.facetsCache.set(cacheKey, facets);
-        return {
-          projects: [...facets.projects],
-          providers: [...facets.providers],
-          models: [...facets.models],
-        };
+        return structuredClone(facets);
       };
       return buildUsageView(this.db, filters, now, {
         status,
@@ -2665,9 +2659,11 @@ export class UsageStore {
     page: number,
     pageSize: number,
     now = new Date(),
+    sort: RecordSortKey = "timestamp",
+    order: SortOrder = "desc",
   ): UsageRecordsPage {
     return this.readTransaction(() =>
-      buildRecordsPage(this.db, filters, page, pageSize, now, this.statusRow().revision),
+      buildRecordsPage(this.db, filters, page, pageSize, now, this.statusRow().revision, sort, order),
     );
   }
 
@@ -2677,8 +2673,13 @@ export class UsageStore {
   }
 
   /** CSV 导出用：同筛选的全部记录（仅导出路由调用，不受分页限制）。 */
-  queryRecordsForExport(filters: UsageRecordFilters, now = new Date()): UsageRecord[] {
-    return this.readTransaction(() => findAllUsageRecords(this.db, filters, now));
+  queryRecordsForExport(
+    filters: UsageRecordFilters,
+    now = new Date(),
+    sort: RecordSortKey = "timestamp",
+    order: SortOrder = "desc",
+  ): UsageRecord[] {
+    return this.readTransaction(() => findAllUsageRecords(this.db, filters, now, sort, order));
   }
 
   private readTransaction<T>(run: () => T): T {

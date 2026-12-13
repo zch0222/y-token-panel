@@ -372,25 +372,33 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
         }
       }
 
-      // facet 与前端口径一致：只按 Harness（模型另加供应商）过滤，不随范围收窄。
-      const harnessRecords = storedRecords.filter(
-        (record) => filters.harness === "all" || record.harness === filters.harness,
-      );
-      expect(view.facets.projects).toEqual(
-        Array.from(new Set(harnessRecords.map((record) => record.project))).sort(),
-      );
-      expect(view.facets.providers).toEqual(
-        Array.from(new Set(harnessRecords.map((record) => record.provider))).sort(),
-      );
-      expect(view.facets.models).toEqual(
-        Array.from(
-          new Set(
-            harnessRecords
-              .filter((record) => filters.provider === "all" || record.provider === filters.provider)
-              .map((record) => record.model),
-          ),
-        ).sort(),
-      );
+      // 每个 facet 应用时间、计费和其他维度，只排除自身维度。
+      for (const dimension of ["harness", "project", "provider", "model"] as const) {
+        const facetFilters = { ...filters, [dimension]: "all" };
+        const facetRecords = filterUsageRecords(
+          storedRecords,
+          facetFilters.range,
+          facetFilters.project,
+          facetFilters.provider,
+          facetFilters.model,
+          now,
+          facetFilters.harness,
+          facetFilters.billing,
+          custom,
+        );
+        const counts = new Map<string, number>();
+        for (const record of facetRecords) {
+          counts.set(record[dimension], (counts.get(record[dimension]) ?? 0) + 1);
+        }
+        for (const record of storedRecords) {
+          if (!counts.has(record[dimension])) counts.set(record[dimension], 0);
+        }
+        const expected = Array.from(counts, ([value, count]) => ({ value, count }))
+          .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+        const facetKey: "harnesses" | "projects" | "providers" | "models" =
+          dimension === "harness" ? "harnesses" : `${dimension}s`;
+        expect(view.facets[facetKey]).toEqual(expected);
+      }
     },
   );
 
@@ -572,6 +580,49 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
     expect(parseUsageQueryParams(new URLSearchParams({ search: "a".repeat(301) })).ok).toBe(false);
   });
 
+  it("日志排序作用于全量结果，空值始终置后且 CSV 与分页同序", () => {
+    const store = openStore();
+    commitRecords(store, generateRecords(53, 177));
+    const filters: UsageQueryFilters = {
+      range: "all",
+      harness: "all",
+      project: "all",
+      provider: "all",
+      model: "all",
+      billing: "all",
+    };
+    const now = new Date(2026, 10, 8, 15, 30, 0);
+    const cases = [
+      { key: "costUsd", value: (record: UsageRecord) => record.totalCostUsd },
+      { key: "totalTokens", value: (record: UsageRecord) => record.hasTokenUsage ? record.totalTokens : undefined },
+      { key: "speed", value: (record: UsageRecord) =>
+        record.estimatedDurationMs !== undefined && record.estimatedDurationMs >= 1000 && record.outputTokens >= 200
+          ? record.outputTokens * 1000 / record.estimatedDurationMs
+          : undefined },
+      { key: "firstToken", value: (record: UsageRecord) => record.firstTokenMs },
+    ] as const;
+    for (const { key, value } of cases) {
+      for (const order of ["asc", "desc"] as const) {
+        const result = store.queryRecordsPage(filters, 0, 100, now, key, order);
+        const present = result.records.map(value).filter((entry) => entry !== undefined);
+        const expected = [...present].sort((a, b) => order === "asc" ? a - b : b - a);
+        expect(present, `${key} ${order}`).toEqual(expected);
+        const missing = result.records.slice(present.length);
+        expect(missing.every((record) => value(record) === undefined), `${key} ${order} 空值置后`).toBe(true);
+        const exported = store.queryRecordsForExport(filters, now, key, order);
+        expect(exported.map((record) => record.id)).toEqual(result.records.map((record) => record.id));
+      }
+    }
+
+    const exported = store.queryRecordsForExport(filters, now, "costUsd", "desc");
+    const paged: string[] = [];
+    for (let page = 0; page < Math.ceil(exported.length / 7); page += 1) {
+      paged.push(...store.queryRecordsPage(filters, page, 7, now, "costUsd", "desc").records.map((record) => record.id));
+    }
+    expect(paged).toEqual(exported.map((record) => record.id));
+    expect(new Set(paged).size).toBe(exported.length);
+  });
+
   it("单条详情按 harness 与 record ID 查询", () => {
     const store = openStore();
     const records = generateRecords(5, 9);
@@ -627,6 +678,8 @@ describe("parseUsageQueryParams", () => {
         },
         page: 0,
         pageSize: DEFAULT_RECORDS_PAGE_SIZE,
+        sort: "timestamp",
+        order: "desc",
       },
     });
   });
@@ -634,7 +687,7 @@ describe("parseUsageQueryParams", () => {
   it("合法参数完整解析，pageSize 超上限被钳制", () => {
     const parsed = parseUsageQueryParams(
       new URLSearchParams(
-        "range=7d&harness=claude&project=p%20one&provider=Anthropic&model=claude-sonnet&billing=unbilled&page=3&pageSize=5000",
+        "range=7d&harness=claude&project=p%20one&provider=Anthropic&model=claude-sonnet&billing=unbilled&page=3&pageSize=5000&sort=costUsd&order=asc",
       ),
     );
     expect(parsed.ok).toBe(true);
@@ -649,6 +702,8 @@ describe("parseUsageQueryParams", () => {
     });
     expect(parsed.value.page).toBe(3);
     expect(parsed.value.pageSize).toBe(MAX_RECORDS_PAGE_SIZE);
+    expect(parsed.value.sort).toBe("costUsd");
+    expect(parsed.value.order).toBe("asc");
   });
 
   it("非法枚举、非数字页码与超长文本返回错误", () => {
@@ -676,6 +731,18 @@ describe("parseUsageQueryParams", () => {
       ok: false,
       error: "pageSize 参数非法",
     });
+    expect(parseUsageQueryParams(new URLSearchParams("pageSize=0"))).toMatchObject({
+      ok: false,
+      error: "pageSize 参数非法",
+    });
+    expect(parseUsageQueryParams(new URLSearchParams("sort=record_id"))).toMatchObject({
+      ok: false,
+      error: "sort 参数非法",
+    });
+    expect(parseUsageQueryParams(new URLSearchParams("order=sideways"))).toMatchObject({
+      ok: false,
+      error: "order 参数非法",
+    });
     expect(
       parseUsageQueryParams(new URLSearchParams(`project=${"x".repeat(301)}`)),
     ).toMatchObject({ ok: false, error: "project 参数非法" });
@@ -700,6 +767,8 @@ describe("parseUsageQueryParams", () => {
         },
         page: 0,
         pageSize: DEFAULT_RECORDS_PAGE_SIZE,
+        sort: "timestamp",
+        order: "desc",
       },
     });
 
@@ -1001,12 +1070,12 @@ describe("facets 内存缓存", () => {
     const expectedProjects = [...first.facets.projects];
 
     // 外部修改返回数组不得污染缓存。
-    first.facets.projects.push("mutated-project");
-    first.facets.providers.push("mutated-provider");
+    first.facets.projects.push({ value: "mutated-project", count: 1 });
+    first.facets.providers.push({ value: "mutated-provider", count: 1 });
     const second = store.queryView(filters);
     expect(second.facets.projects).toEqual(expectedProjects);
-    expect(second.facets.projects).not.toContain("mutated-project");
-    expect(second.facets.providers).not.toContain("mutated-provider");
+    expect(second.facets.projects).not.toContainEqual({ value: "mutated-project", count: 1 });
+    expect(second.facets.providers).not.toContainEqual({ value: "mutated-provider", count: 1 });
 
     // 新提交递增 revision 后，新项目/供应商/模型立即出现在 facets。
     const extra = generateRecords(1, 424242).map((record) => ({
@@ -1018,8 +1087,8 @@ describe("facets 内存缓存", () => {
     }));
     commitRecords(store, extra);
     const third = store.queryView(filters);
-    expect(third.facets.projects).toContain("project-new");
-    expect(third.facets.providers).toContain("NewProvider");
-    expect(third.facets.models).toContain("new-model");
+    expect(third.facets.projects).toContainEqual({ value: "project-new", count: 1 });
+    expect(third.facets.providers).toContainEqual({ value: "NewProvider", count: 1 });
+    expect(third.facets.models).toContainEqual({ value: "new-model", count: 1 });
   });
 });

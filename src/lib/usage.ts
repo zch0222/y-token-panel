@@ -27,6 +27,21 @@ export type MetricKey = "cost" | "credits" | "requests" | "tokens" | "cacheRate"
 export type GroupDimension = "model" | "provider" | "project" | "harness";
 export type InputTokenSemantics = "fresh" | "total";
 export type BillingFilter = "all" | "billable" | "unbilled";
+export type SortOrder = "asc" | "desc";
+export type RecordSortKey =
+  | "timestamp"
+  | "harness"
+  | "project"
+  | "model"
+  | "inputTokens"
+  | "outputTokens"
+  | "cacheReadTokens"
+  | "totalTokens"
+  | "costUsd"
+  | "speed"
+  | "firstToken"
+  | "credits"
+  | "status";
 
 export interface UsageRecord {
   id: string;
@@ -173,11 +188,17 @@ export interface UsageGroups {
   project: GroupStat[];
 }
 
-/** 下拉选项的轻量 facet；与汇总共用 Harness/供应商口径。 */
+export interface FacetItem {
+  value: string;
+  count: number;
+}
+
+/** 每个 facet 排除自身维度，并应用其余全局条件。 */
 export interface UsageFacets {
-  projects: string[];
-  providers: string[];
-  models: string[];
+  harnesses: FacetItem[];
+  projects: FacetItem[];
+  providers: FacetItem[];
+  models: FacetItem[];
 }
 
 /** 服务端聚合视图；页面默认只下载该响应，不再下载全部历史 records。 */
@@ -327,12 +348,13 @@ export interface TrendPoint {
   unbilledCredits: number;
   cacheRate: number;
   inputTokens: number;
+  outputTokens?: number;
   cacheReadTokens: number;
   cacheableInputTokens: number;
 }
 
 export const RANGE_OPTIONS: Array<{ value: RangeKey; label: string }> = [
-  { value: "today", label: "当天" },
+  { value: "today", label: "今天" },
   { value: "yesterday", label: "昨天" },
   { value: "7d", label: "近 7 天" },
   { value: "30d", label: "近 30 天" },
@@ -572,6 +594,7 @@ function emptyPoint(key: string, label: string, fullLabel: string): TrendPoint {
     unbilledCredits: 0,
     cacheRate: 0,
     inputTokens: 0,
+    outputTokens: 0,
     cacheReadTokens: 0,
     cacheableInputTokens: 0,
   };
@@ -711,6 +734,7 @@ export function buildTrend(
     point.cost += record.totalCostUsd ?? 0;
     if (record.billable === false) point.unbilledCredits += record.reportedCredits ?? 0;
     point.inputTokens += record.inputTokens;
+    point.outputTokens = (point.outputTokens ?? 0) + record.outputTokens;
     point.cacheReadTokens += record.cacheReadTokens;
     point.cacheableInputTokens += getCacheableInputTokens(record);
   }

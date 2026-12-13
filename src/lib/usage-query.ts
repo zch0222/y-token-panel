@@ -30,6 +30,8 @@ import {
   type UsageRecord,
   type UsageRecordFilters,
   type UsageRecordsPage,
+  type RecordSortKey,
+  type SortOrder,
   type UsageSource,
   type UsageStatsView,
   type UsageSummary,
@@ -39,7 +41,7 @@ import {
 
 /** 分页页大小上限；防止一次拉走全部历史记录。 */
 export const MAX_RECORDS_PAGE_SIZE = 100;
-export const DEFAULT_RECORDS_PAGE_SIZE = 10;
+export const DEFAULT_RECORDS_PAGE_SIZE = 20;
 const MAX_FILTER_TEXT_LENGTH = 300;
 /** getRangeBounds 对 all 返回 Infinity；SQL 绑定安全整数上界即可等价。 */
 const MAX_TIMESTAMP_MS = Number.MAX_SAFE_INTEGER;
@@ -71,6 +73,7 @@ interface TrendRow {
   cost_usd: number;
   unbilled_credits: number;
   input_tokens: number;
+  output_tokens: number;
   cache_read_tokens: number;
   cacheable_input_tokens: number;
 }
@@ -172,6 +175,7 @@ interface FilterSql {
 function filterSql(filters: UsageQueryFilters, now: Date, options: {
   skipRange?: boolean;
   skipBilling?: boolean;
+  skipHarness?: boolean;
   skipFacet?: Array<"project" | "provider" | "model">;
 } = {}): FilterSql {
   const conditions: string[] = [];
@@ -181,7 +185,7 @@ function filterSql(filters: UsageQueryFilters, now: Date, options: {
     conditions.push("timestamp_ms >= ?", "timestamp_ms <= ?");
     params.push(start, Math.min(end, MAX_TIMESTAMP_MS));
   }
-  if (filters.harness !== "all") {
+  if (filters.harness !== "all" && !options.skipHarness) {
     conditions.push("harness = ?");
     params.push(filters.harness);
   }
@@ -611,6 +615,7 @@ function queryTrend(
         COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
         COALESCE(SUM(CASE WHEN billable = 0 THEN COALESCE(reported_credits, 0) ELSE 0 END), 0) AS unbilled_credits,
         COALESCE(SUM(input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(output_tokens), 0) AS output_tokens,
         COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
         COALESCE(SUM(CASE WHEN input_token_semantics = 'total'
           THEN input_tokens ELSE input_tokens + cache_read_tokens + cache_creation_tokens END), 0) AS cacheable_input_tokens
@@ -631,6 +636,7 @@ function queryTrend(
     point.cost += row.cost_usd;
     point.unbilledCredits += row.unbilled_credits;
     point.inputTokens += row.input_tokens;
+    point.outputTokens = (point.outputTokens ?? 0) + row.output_tokens;
     point.cacheReadTokens += row.cache_read_tokens;
     point.cacheableInputTokens += row.cacheable_input_tokens;
   }
@@ -643,40 +649,48 @@ function queryTrend(
   }));
 }
 
-function distinctValues(
+function facetValues(
   db: DatabaseSync,
-  column: "project" | "provider" | "model",
+  column: "harness" | "project" | "provider" | "model",
   where: string,
   params: Array<string | number>,
-): string[] {
-  return (
+  selected: string,
+): Array<{ value: string; count: number }> {
+  const items = (
     db
       .prepare(
-        `SELECT DISTINCT ${column} AS value FROM usage_records WHERE ${where} ORDER BY value`,
+        `SELECT ${column} AS value, COUNT(*) AS count FROM usage_records
+         WHERE ${where} GROUP BY ${column} ORDER BY count DESC, value ASC`,
       )
-      .all(...params) as unknown as Array<{ value: string }>
-  ).map((row) => row.value);
+      .all(...params) as unknown as Array<{ value: string; count: number }>
+  ).map((row) => ({ value: row.value, count: row.count }));
+  const allValues = db
+    .prepare(`SELECT DISTINCT ${column} AS value FROM usage_records`)
+    .all() as unknown as Array<{ value: string }>;
+  for (const { value } of allValues) {
+    if (!items.some((item) => item.value === value)) items.push({ value, count: 0 });
+  }
+  if (selected !== "all" && !items.some((item) => item.value === selected)) {
+    items.push({ value: selected, count: 0 });
+  }
+  return items.sort((a, b) => b.count - a.count || a.value.localeCompare(b.value, "zh-CN"));
 }
 
-/**
- * 下拉选项 facet；与前端口径一致：只按 Harness（模型另加所选供应商）过滤，
- * 不随时间范围或计费状态收窄，避免选项随筛选消失。
- */
-export function queryFacets(db: DatabaseSync, filters: UsageQueryFilters): UsageFacets {
-  const base = filterSql(filters, new Date(0), {
-    skipRange: true,
-    skipBilling: true,
-    skipFacet: ["project", "provider", "model"],
-  });
-  const modelSql = filterSql(filters, new Date(0), {
-    skipRange: true,
-    skipBilling: true,
-    skipFacet: ["project", "model"],
-  });
+/** 动态 facet 按其他所有全局条件计数，仅排除正在选择的维度。 */
+export function queryFacets(
+  db: DatabaseSync,
+  filters: UsageQueryFilters,
+  now = new Date(),
+): UsageFacets {
+  const harnessSql = filterSql(filters, now, { skipHarness: true });
+  const projectSql = filterSql(filters, now, { skipFacet: ["project"] });
+  const providerSql = filterSql(filters, now, { skipFacet: ["provider"] });
+  const modelSql = filterSql(filters, now, { skipFacet: ["model"] });
   return {
-    projects: distinctValues(db, "project", base.where, base.params),
-    providers: distinctValues(db, "provider", base.where, base.params),
-    models: distinctValues(db, "model", modelSql.where, modelSql.params),
+    harnesses: facetValues(db, "harness", harnessSql.where, harnessSql.params, filters.harness),
+    projects: facetValues(db, "project", projectSql.where, projectSql.params, filters.project),
+    providers: facetValues(db, "provider", providerSql.where, providerSql.params, filters.provider),
+    models: facetValues(db, "model", modelSql.where, modelSql.params, filters.model),
   };
 }
 
@@ -710,7 +724,7 @@ export function buildUsageView(
       todaySummary: EMPTY_SUMMARY,
       trend: [],
       groups: { harness: [], provider: [], model: [], project: [] },
-      facets: { projects: [], providers: [], models: [] },
+      facets: { harnesses: [], projects: [], providers: [], models: [] },
       filteredCount: 0,
     };
   }
@@ -1050,7 +1064,33 @@ function recordFilterSql(filters: UsageRecordFilters, now: Date): FilterSql {
   return query;
 }
 
-/** 请求日志分页；越界页码钳制到最后一页，排序确定性依赖 (timestamp_ms, rowid)。 */
+const RECORD_SORT_EXPRESSIONS: Record<RecordSortKey, string> = {
+  timestamp: "timestamp_ms",
+  harness: "harness COLLATE NOCASE",
+  project: "project COLLATE NOCASE",
+  model: "model COLLATE NOCASE",
+  inputTokens: "CASE WHEN has_token_usage = 1 THEN input_tokens END",
+  outputTokens: "CASE WHEN has_token_usage = 1 THEN output_tokens END",
+  cacheReadTokens: "CASE WHEN has_token_usage = 1 THEN cache_read_tokens END",
+  totalTokens: "CASE WHEN has_token_usage = 1 THEN total_tokens END",
+  costUsd: "total_cost_usd",
+  speed: `CASE WHEN estimated_duration_ms >= ${SPEED_ESTIMATE_MIN_DURATION_MS}
+    AND output_tokens >= ${SPEED_ESTIMATE_MIN_OUTPUT_TOKENS}
+    THEN output_tokens * 1000.0 / estimated_duration_ms END`,
+  firstToken: "first_token_ms",
+  credits: "CASE WHEN has_credit = 1 THEN credits END",
+  status: "CASE status WHEN 'success' THEN 0 ELSE 1 END",
+};
+
+function recordOrderBySql(sort: RecordSortKey, order: SortOrder): string {
+  const expression = RECORD_SORT_EXPRESSIONS[sort];
+  const direction = order === "asc" ? "ASC" : "DESC";
+  if (sort === "timestamp") return `timestamp_ms ${direction}, id ASC`;
+  return `CASE WHEN ${expression} IS NULL THEN 1 ELSE 0 END ASC,
+    ${expression} ${direction}, timestamp_ms DESC, id ASC`;
+}
+
+/** 请求日志分页；所有排序在服务端作用于完整命中集，空值始终置后。 */
 export function buildRecordsPage(
   db: DatabaseSync,
   filters: UsageRecordFilters,
@@ -1058,6 +1098,8 @@ export function buildRecordsPage(
   pageSize: number,
   now: Date,
   revision: number,
+  sort: RecordSortKey = "timestamp",
+  order: SortOrder = "desc",
 ): UsageRecordsPage {
   const { where, params } = recordFilterSql(filters, now);
   const total = (
@@ -1070,7 +1112,7 @@ export function buildRecordsPage(
   const rows = db
     .prepare(
       `SELECT * FROM usage_records WHERE ${where}
-       ORDER BY timestamp_ms DESC, id ASC
+       ORDER BY ${recordOrderBySql(sort, order)}
        LIMIT ? OFFSET ?`,
     )
     .all(...params, pageSize, currentPage * pageSize) as unknown as RecordRow[];
@@ -1100,11 +1142,13 @@ export function findAllUsageRecords(
   db: DatabaseSync,
   filters: UsageRecordFilters,
   now: Date,
+  sort: RecordSortKey = "timestamp",
+  order: SortOrder = "desc",
 ): UsageRecord[] {
   const { where, params } = recordFilterSql(filters, now);
   const rows = db
     .prepare(
-      `SELECT * FROM usage_records WHERE ${where} ORDER BY timestamp_ms DESC, id ASC`,
+      `SELECT * FROM usage_records WHERE ${where} ORDER BY ${recordOrderBySql(sort, order)}`,
     )
     .all(...params) as unknown as RecordRow[];
   return rows.map((row) => mapRecordRow(row, true));
@@ -1114,6 +1158,8 @@ export interface UsageQueryParams {
   filters: UsageRecordFilters;
   page: number;
   pageSize: number;
+  sort: RecordSortKey;
+  order: SortOrder;
 }
 
 export type ParseUsageQueryResult =
@@ -1123,6 +1169,8 @@ export type ParseUsageQueryResult =
 const RANGE_VALUES = new Set(RANGE_OPTIONS.map((option) => option.value));
 const BILLING_VALUES = new Set(BILLING_OPTIONS.map((option) => option.value));
 const HARNESS_VALUES = new Set<string>(HARNESS_OPTIONS.map((option) => option.id));
+const RECORD_SORT_VALUES = new Set<string>(Object.keys(RECORD_SORT_EXPRESSIONS));
+const SORT_ORDER_VALUES = new Set<string>(["asc", "desc"]);
 
 function parseEnum<T extends string>(
   searchParams: URLSearchParams,
@@ -1153,7 +1201,8 @@ function parsePositiveInteger(
   const raw = searchParams.get(key);
   if (raw === null || raw === "") return fallback;
   if (!/^\d+$/.test(raw)) return null;
-  return Number(raw);
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
 }
 
 /** custom 时间段的毫秒时间戳；缺省或非法都返回 null（非预设范围不静默回退）。 */
@@ -1224,7 +1273,11 @@ export function parseUsageQueryParams(searchParams: URLSearchParams): ParseUsage
     "pageSize",
     DEFAULT_RECORDS_PAGE_SIZE,
   );
-  if (rawPageSize === null) return { ok: false, error: "pageSize 参数非法" };
+  if (rawPageSize === null || rawPageSize < 1) return { ok: false, error: "pageSize 参数非法" };
   const pageSize = Math.min(rawPageSize, MAX_RECORDS_PAGE_SIZE);
-  return { ok: true, value: { filters, page, pageSize } };
+  const sort = parseEnum(searchParams, "sort", RECORD_SORT_VALUES, "timestamp" as RecordSortKey);
+  if (sort === null) return { ok: false, error: "sort 参数非法" };
+  const order = parseEnum(searchParams, "order", SORT_ORDER_VALUES, "desc" as SortOrder);
+  if (order === null) return { ok: false, error: "order 参数非法" };
+  return { ok: true, value: { filters, page, pageSize, sort, order } };
 }
