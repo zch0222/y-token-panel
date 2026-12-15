@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { PRECISE_FIRST_TOKEN_HARNESSES } from "@/lib/first-token";
+import { collectFirstTokenStats, PRECISE_FIRST_TOKEN_HARNESSES } from "@/lib/first-token";
 import {
   breakdownRecords,
   buildTrend,
@@ -20,6 +20,7 @@ import {
 import {
   DEFAULT_RECORDS_PAGE_SIZE,
   MAX_RECORDS_PAGE_SIZE,
+  parseSessionQueryParams,
   parseUsageQueryParams,
 } from "@/lib/usage-query";
 import { UsageStore } from "@/lib/usage-store";
@@ -1133,5 +1134,339 @@ describe("facets 内存缓存", () => {
     expect(third.facets.projects).toContainEqual({ value: "project-new", count: 1 });
     expect(third.facets.providers).toContainEqual({ value: "NewProvider", count: 1 });
     expect(third.facets.models).toContainEqual({ value: "new-model", count: 1 });
+  });
+});
+
+describe("UsageStore 会话聚合", () => {
+  const ALL: UsageQueryFilters = {
+    range: "all",
+    harness: "all",
+    project: "all",
+    provider: "all",
+    model: "all",
+    billing: "all",
+  };
+  const NOW = new Date(2026, 10, 8, 15, 30, 0);
+
+  function sessionGroups(records: UsageRecord[]): Map<string, UsageRecord[]> {
+    const groups = new Map<string, UsageRecord[]>();
+    for (const record of records) {
+      const key = `${record.harness} ${record.sessionId}`;
+      const list = groups.get(key) ?? [];
+      list.push(record);
+      groups.set(key, list);
+    }
+    return groups;
+  }
+
+  it("会话列表聚合与 JS 参考口径一致（多组筛选）", () => {
+    const store = openStore();
+    const stored = commitRecords(store, generateRecords(400, 20261108));
+    for (const filters of [
+      ALL,
+      { ...ALL, harness: "claude" as const },
+      { ...ALL, project: "project-alpha" },
+      { ...ALL, range: "7d" as const },
+    ]) {
+      const expected = filterUsageRecords(
+        stored,
+        filters.range,
+        filters.project,
+        filters.provider,
+        filters.model,
+        NOW,
+        filters.harness,
+        filters.billing,
+      );
+      const groups = sessionGroups(expected);
+      const view = store.querySessions(
+        filters,
+        { page: 0, pageSize: MAX_RECORDS_PAGE_SIZE, sort: "lastActive", order: "desc" },
+        NOW,
+      );
+      expect(view.snapshotAvailable).toBe(true);
+      expect(view.overview.sessionCount).toBe(groups.size);
+      expect(view.total).toBe(groups.size);
+      const byKey = new Map(view.sessions.map((session) => [session.key, session]));
+      expect(byKey.size).toBe(groups.size);
+      for (const [key, rows] of groups) {
+        const summary = summarizeRecords(rows);
+        const session = byKey.get(key.replace(" ", ":"));
+        expect(session, key).toBeDefined();
+        expect(session!.requests).toBe(summary.requests);
+        expect(session!.tokens).toBe(summary.tokens);
+        expect(session!.cacheReadTokens).toBe(summary.cacheReadTokens);
+        expect(session!.cacheableInputTokens).toBe(summary.cacheableInputTokens);
+        expect(session!.cacheRate).toBeCloseTo(summary.cacheRate, 10);
+        expect(session!.costUsd).toBeCloseTo(summary.costUsd, 10);
+        expect(session!.credits).toBeCloseTo(summary.credits, 10);
+        expect(session!.creditsByHarness.map((item) => item.harness)).toEqual(
+          summary.creditsByHarness.map((item) => item.harness),
+        );
+        for (const [ci, item] of summary.creditsByHarness.entries()) {
+          expect(session!.creditsByHarness[ci]!.credits).toBeCloseTo(item.credits, 8);
+        }
+        expect(session!.startedAt).toBe(Math.min(...rows.map((row) => row.timestamp)));
+        expect(session!.endedAt).toBe(Math.max(...rows.map((row) => row.timestamp)));
+        expect(session!.endedAt).toBe(session!.lastUsed);
+      }
+    }
+  });
+
+  it("概览统计与命中率分桶来自全部会话，搜索不改动概览", () => {
+    const store = openStore();
+    const records = generateRecords(400, 20261108);
+    commitRecords(store, records);
+    const view = store.querySessions(
+      ALL,
+      { page: 0, pageSize: MAX_RECORDS_PAGE_SIZE, sort: "lastActive", order: "desc" },
+      NOW,
+    );
+    const filtered = filterUsageRecords(records, "all", "all", "all", "all", NOW, "all", "all");
+    const groups = sessionGroups(filtered);
+    const summaries = Array.from(groups.values(), summarizeRecords);
+    expect(view.overview.sessionCount).toBe(groups.size);
+    const reported = summaries.filter((summary) => summary.cacheableInputTokens > 0);
+    expect(view.overview.cacheReportedSessions).toBe(reported.length);
+    expect(view.overview.cacheRateBuckets).toHaveLength(10);
+    expect(view.overview.cacheRateBuckets.reduce((sum, bucket) => sum + bucket.sessions, 0)).toBe(reported.length);
+    const bucketTotals = new Array<number>(10).fill(0);
+    for (const summary of reported) {
+      bucketTotals[Math.min(9, Math.floor(summary.cacheRate * 10 + 1e-9))] += summary.tokens;
+    }
+    for (const [index, bucket] of view.overview.cacheRateBuckets.entries()) {
+      expect(bucket.tokens).toBeCloseTo(bucketTotals[index]!, 10);
+    }
+
+    // 搜索命中会话 ID / 项目 / 模型；概览不变。
+    const someSession = view.sessions[0]!;
+    const byId = store.querySessions(
+      ALL,
+      { search: someSession.sessionId, page: 0, pageSize: 20, sort: "lastActive", order: "desc" },
+      NOW,
+    );
+    expect(byId.sessions.map((session) => session.key)).toContain(someSession.key);
+    expect(byId.overview).toEqual(view.overview);
+    const byProject = store.querySessions(
+      ALL,
+      { search: someSession.project.slice(0, 6), page: 0, pageSize: 200, sort: "lastActive", order: "desc" },
+      NOW,
+    );
+    for (const session of byProject.sessions) {
+      expect(
+        session.sessionId.toLowerCase().includes(someSession.project.slice(0, 6).toLowerCase()) ||
+          session.projects.some((project) => project.toLowerCase().includes(someSession.project.slice(0, 6).toLowerCase())) ||
+          session.models.some((model) => model.model.toLowerCase().includes(someSession.project.slice(0, 6).toLowerCase())),
+      ).toBe(true);
+    }
+    const byModel = store.querySessions(
+      ALL,
+      { search: "sonnet", page: 0, pageSize: 200, sort: "lastActive", order: "desc" },
+      NOW,
+    );
+    expect(byModel.total).toBeGreaterThan(0);
+    for (const session of byModel.sessions) {
+      expect(
+        session.sessionId.toLowerCase().includes("sonnet") ||
+          session.projects.some((project) => project.toLowerCase().includes("sonnet")) ||
+          session.models.some((model) => model.model.toLowerCase().includes("sonnet")),
+      ).toBe(true);
+    }
+  });
+
+  it("排序按 Tokens 降序；命中率空值在两个方向都置后；页码越界钳制", () => {
+    const store = openStore();
+    const records = generateRecords(200, 555);
+    // 造两个无可缓存输入的会话（cacheable = 0 → cacheRate 排序值为 null）。
+    for (const sessionId of ["no-cache-a", "no-cache-b"]) {
+      records.push({
+        ...records[0]!,
+        id: `${sessionId}-record`,
+        requestId: `${sessionId}-request`,
+        sessionId,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        totalTokens: 0,
+        inputTokenSemantics: "fresh",
+        hasTokenUsage: false,
+        firstTokenMs: undefined,
+      });
+    }
+    commitRecords(store, records);
+
+    const tokensDesc = store.querySessions(
+      ALL,
+      { page: 0, pageSize: 200, sort: "tokens", order: "desc" },
+      NOW,
+    );
+    // hasTokenUsage 全为 false 的会话排序值为 null，即使 tokens > 0 也置后。
+    const tokens = tokensDesc.sessions.map((session) =>
+      session.hasTokens ? session.tokens : null,
+    );
+    const presentTokens = tokens.filter((value) => value !== null);
+    expect([...presentTokens].sort((a, b) => b - a)).toEqual(presentTokens);
+    expect(tokens.slice(presentTokens.length).every((value) => value === null)).toBe(true);
+
+    for (const order of ["asc", "desc"] as const) {
+      const view = store.querySessions(
+        ALL,
+        { page: 0, pageSize: 200, sort: "cacheRate", order },
+        NOW,
+      );
+      const values = view.sessions.map((session) =>
+        session.cacheableInputTokens > 0 ? session.cacheRate : null,
+      );
+      const present = values.filter((value) => value !== null);
+      const sorted = [...present].sort((a, b) => (order === "asc" ? a - b : b - a));
+      expect(present).toEqual(sorted);
+      expect(values.slice(present.length).every((value) => value === null)).toBe(true);
+      expect(values.filter((value) => value === null).length).toBe(2);
+    }
+
+    const total = store.querySessions(
+      ALL,
+      { page: 0, pageSize: 5, sort: "lastActive", order: "desc" },
+      NOW,
+    ).total;
+    const beyond = store.querySessions(
+      ALL,
+      { page: 999, pageSize: 5, sort: "lastActive", order: "desc" },
+      NOW,
+    );
+    expect(beyond.page).toBe(Math.max(0, Math.ceil(total / 5) - 1));
+    expect(beyond.sessions.length).toBeGreaterThan(0);
+  });
+
+  it("当前页会话带首字统计，与记录级 collectFirstTokenStats 一致", () => {
+    const store = openStore();
+    const records = generateRecords(400, 20261108);
+    commitRecords(store, records);
+    const filtered = filterUsageRecords(records, "all", "all", "all", "all", NOW, "all", "all");
+    const groups = sessionGroups(filtered);
+    const view = store.querySessions(
+      ALL,
+      { page: 0, pageSize: 10, sort: "requests", order: "desc" },
+      NOW,
+    );
+    for (const session of view.sessions) {
+      const rows = groups.get(`${session.harness} ${session.sessionId}`)!;
+      const stats = collectFirstTokenStats(rows);
+      expect(session.firstTokenMedianMs).toBe(stats.firstTokenMedianMs);
+      expect(session.estFirstTokenMedianMs).toBe(stats.estFirstTokenMedianMs);
+      expect(session.firstTokenP90Ms).toBe(stats.firstTokenP90Ms);
+      expect(session.estFirstTokenP90Ms).toBe(stats.estFirstTokenP90Ms);
+      expect(session.firstTokenSamples).toBe(stats.firstTokenSamples);
+      expect(session.estFirstTokenSamples).toBe(stats.estFirstTokenSamples);
+    }
+  });
+
+  it("会话详情聚合整会话（忽略全局筛选），时间线升序，模型分组与参考一致", () => {
+    const store = openStore();
+    const stored = commitRecords(store, generateRecords(400, 20261108));
+    const target = stored.find((record) => record.sessionId === "session-3")!;
+    const detail = store.querySessionDetail(target.harness, "session-3");
+    expect(detail).not.toBeNull();
+    const whole = stored.filter(
+      (record) => record.harness === target.harness && record.sessionId === "session-3",
+    );
+    const summary = summarizeRecords(whole);
+    expect(detail!.session.requests).toBe(summary.requests);
+    expect(detail!.session.tokens).toBe(summary.tokens);
+    expect(detail!.session.cacheReadTokens).toBe(summary.cacheReadTokens);
+    expect(detail!.session.cacheableInputTokens).toBe(summary.cacheableInputTokens);
+    expect(detail!.session.cacheRate).toBeCloseTo(summary.cacheRate, 10);
+    expect(detail!.session.costUsd).toBeCloseTo(summary.costUsd, 10);
+    expect(detail!.session.startedAt).toBe(Math.min(...whole.map((row) => row.timestamp)));
+    expect(detail!.session.endedAt).toBe(Math.max(...whole.map((row) => row.timestamp)));
+    const firstToken = collectFirstTokenStats(whole);
+    expect(detail!.session.firstTokenMedianMs).toBe(firstToken.firstTokenMedianMs);
+
+    const timestamps = detail!.timeline.map((point) => point.timestamp);
+    expect([...timestamps].sort((a, b) => a - b)).toEqual(timestamps);
+    expect(detail!.timeline).toHaveLength(whole.length);
+    expect(detail!.timelineTruncated).toBe(false);
+
+    const modelGroups = groupRecords(whole, "model");
+    expect(detail!.models.map((row) => row.key)).toEqual(modelGroups.map((row) => row.key));
+    for (const [index, row] of detail!.models.entries()) {
+      expect(row.requests).toBe(modelGroups[index]!.requests);
+      expect(row.tokens).toBe(modelGroups[index]!.tokens);
+      expect(row.cacheRate).toBeCloseTo(modelGroups[index]!.cacheRate, 10);
+    }
+
+    expect(store.querySessionDetail(target.harness, "no-such-session")).toBeNull();
+    // 会话键是 (harness, session_id)：另一 harness 的同名会话是独立行。
+    const other = stored.find((record) => record.sessionId === "session-3" && record.harness !== target.harness);
+    expect(store.querySessionDetail("qoder", "no-such-session")).toBeNull();
+    if (other) {
+      const otherDetail = store.querySessionDetail(other.harness, "session-3");
+      const otherWhole = stored.filter(
+        (record) => record.harness === other.harness && record.sessionId === "session-3",
+      );
+      expect(otherDetail).not.toBeNull();
+      expect(otherDetail!.session.requests).toBe(otherWhole.length);
+    }
+  });
+
+  it("记录的 session 过滤是精确匹配，session-3 不会命中 session-30", () => {
+    const store = openStore();
+    const records = generateRecords(20, 31);
+    records.push({
+      ...records[0]!,
+      id: "extra:session-30",
+      requestId: "request-session-30",
+      sessionId: "session-30",
+      harness: "claude",
+    });
+    commitRecords(store, records);
+    const page = store.queryRecordsPage(
+      { ...ALL, session: "session-3" },
+      0,
+      100,
+      NOW,
+    );
+    expect(page.records.length).toBeGreaterThan(0);
+    expect(page.records.every((record) => record.sessionId === "session-3")).toBe(true);
+    const exported = store.queryRecordsForExport({ ...ALL, session: "session-30" });
+    expect(exported).toHaveLength(1);
+    expect(exported[0]!.sessionId).toBe("session-30");
+  });
+
+  it("parseSessionQueryParams 默认值、非法排序与页大小钳制", () => {
+    const parsed = parseSessionQueryParams(new URLSearchParams());
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.filters).toEqual({
+        range: "today",
+        harness: "all",
+        project: "all",
+        provider: "all",
+        model: "all",
+        billing: "all",
+      });
+      expect(parsed.value.query).toEqual({
+        page: 0,
+        pageSize: DEFAULT_RECORDS_PAGE_SIZE,
+        sort: "lastActive",
+        order: "desc",
+      });
+    }
+    expect(
+      parseSessionQueryParams(new URLSearchParams({ sort: "bogus" })).ok,
+    ).toBe(false);
+    const clamped = parseSessionQueryParams(new URLSearchParams({ pageSize: "500" }));
+    expect(clamped.ok && clamped.value.query.pageSize).toBe(MAX_RECORDS_PAGE_SIZE);
+    const withSearch = parseSessionQueryParams(
+      new URLSearchParams({ search: "abc", session: "session-9", sort: "cacheRate", order: "asc" }),
+    );
+    expect(withSearch.ok).toBe(true);
+    if (withSearch.ok) {
+      expect(withSearch.value.query.search).toBe("abc");
+      expect(withSearch.value.query.sort).toBe("cacheRate");
+      expect(withSearch.value.query.order).toBe("asc");
+      expect(withSearch.value.filters).not.toHaveProperty("session");
+    }
   });
 });

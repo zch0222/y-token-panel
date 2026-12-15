@@ -378,6 +378,82 @@ export const usageStats = {
   ],
 };
 
+const sessionStat = (harness: string, sessionId: string, project: string, overrides: Record<string, unknown> = {}) => ({
+  ...summary,
+  key: `${harness}:${sessionId}`,
+  lastUsed: records[0].timestamp + 3_600_000,
+  harness,
+  sessionId,
+  project,
+  projects: [project],
+  models: [{ model: "kimi-k3.1-pro", provider: "DeepSeek", requests: 10, tokens: 15_000 }],
+  startedAt: records[0].timestamp - 3_600_000,
+  endedAt: records[0].timestamp + 3_600_000,
+  ...overrides,
+});
+
+export const usageSessions = {
+  revision: 1,
+  snapshotAvailable: true,
+  overview: {
+    sessionCount: 2,
+    cacheReportedSessions: 2,
+    cacheRateMedian: 0.1667,
+    tokensMedian: 20_000,
+    tokensMean: 19_375,
+    requestsMean: 12.5,
+    durationMedianMs: 7_200_000,
+    cacheRateBuckets: Array.from({ length: 10 }, (_, index) => ({
+      from: index / 10,
+      to: (index + 1) / 10,
+      label: `${index * 10}–${(index + 1) * 10}%`,
+      sessions: index === 1 ? 2 : 0,
+      tokens: index === 1 ? 38_750 : 0,
+    })),
+    scatter: [
+      { harness: "dsh", sessionId: "session-1", project: "Alpha", tokens: 20_000, cacheRate: 0.16, requests: 13 },
+      { harness: "claude", sessionId: "session-2", project: "Beta", tokens: 18_750, cacheRate: 0.17, requests: 12 },
+    ],
+    scatterTruncated: false,
+  },
+  total: 2,
+  page: 0,
+  pageSize: 20,
+  sessions: [
+    sessionStat("dsh", "session-1", "Alpha", { requests: 13, tokens: 20_000 }),
+    sessionStat("claude", "session-2", "Beta", { requests: 12, tokens: 18_750, lastUsed: records[0].timestamp }),
+  ],
+};
+
+const timelinePoint = (index: number) => ({
+  id: `record-${index + 1}`,
+  timestamp: records[0].timestamp - 3_600_000 + index * 600_000,
+  model: index % 2 === 0 ? "kimi-k3.1-pro" : "claude-sonnet-e2e",
+  status: "success",
+  hasTokenUsage: true,
+  inputTokens: 1_000 + index * 10,
+  freshInputTokens: 750 + index * 10,
+  outputTokens: 300 + index * 5,
+  cacheReadTokens: 200,
+  cacheCreationTokens: 50,
+  cacheableInputTokens: 1_250 + index * 10,
+  totalTokens: 1_550 + index * 15,
+  cacheRate: 200 / (1_250 + index * 10),
+  costUsd: 0.01,
+  firstTokenMs: 800 + index * 20,
+  speed: 60,
+  durationMs: 5_000,
+  contextUsageRatio: 0.1 + index * 0.02,
+});
+
+export const usageSessionDetail = {
+  revision: 1,
+  session: sessionStat("dsh", "session-1", "Alpha", { requests: 6, tokens: 9_600 }),
+  timeline: Array.from({ length: 6 }, (_, index) => timelinePoint(index)),
+  timelineTruncated: false,
+  models: modelGroups,
+};
+
 export interface UsageMockOptions {
   failRecords?: () => boolean;
   detailDelay?: (recordId: string) => number;
@@ -406,6 +482,10 @@ export async function mockUsageApi(page: Page, options: UsageMockOptions = {}) {
     }
     if (url.pathname === "/api/usage/query") return json(usageView);
     if (url.pathname === "/api/usage/stats") return json(usageStats);
+    if (url.pathname === "/api/usage/sessions") return json(usageSessions);
+    if (url.pathname === "/api/usage/sessions/detail") {
+      return url.searchParams.get("sessionId") === "session-1" ? json(usageSessionDetail) : json({ error: "未找到该会话" }, 404);
+    }
     if (url.pathname === "/api/usage/records") {
       options.onRecordsRequest?.(url);
       if (options.failRecords?.()) return json({ error: "读取请求日志失败" }, 500);
@@ -416,8 +496,10 @@ export async function mockUsageApi(page: Page, options: UsageMockOptions = {}) {
       const field = sort === "firstToken" ? "firstTokenMs" : sort === "costUsd" ? "totalCostUsd" : sort;
       const search = url.searchParams.get("search")?.toLowerCase();
       const status = url.searchParams.get("status");
+      const session = url.searchParams.get("session");
       const filtered = records.filter((record) =>
         (!status || record.status === status) &&
+        (!session || record.sessionId === session) &&
         (!search || [record.model, record.project, record.requestId, record.sessionId].some((value) => value.toLowerCase().includes(search))),
       );
       const sorted = [...filtered].sort((a, b) => {

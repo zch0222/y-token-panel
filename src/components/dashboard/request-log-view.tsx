@@ -12,7 +12,7 @@ import { SortableTableHead } from "./sortable-table-head";
 import { EmptyRow, RequestPagination, useRequestDetail, type LogPageProps } from "./usage-tables";
 import { formatUsdCost } from "@/lib/model-pricing";
 import { requestFirstTokenText, requestSpeedText } from "@/lib/usage-metrics";
-import { formatCompact, formatCredits, formatTime, getHarnessLabel, type LogFilters, type RecordSortKey, type SortOrder, type TrendPoint, type UsageRecord, type UsageSummary } from "@/lib/usage";
+import { formatCompact, formatCredits, formatTime, getHarnessLabel, type HarnessId, type LogFilters, type RecordSortKey, type SortOrder, type TrendPoint, type UsageRecord, type UsageSummary } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 
 const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
@@ -60,7 +60,7 @@ interface RequestLogViewProps extends LogPageProps {
   filters: LogFilters;
   onChange: (filters: LogFilters) => void;
   onSameModel: (model: string) => void;
-  onSameSession: (sessionId: string) => void;
+  onSameSession?: (harness: HarnessId, sessionId: string) => void;
   exporting?: boolean;
 }
 

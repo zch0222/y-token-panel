@@ -15,6 +15,7 @@ import {
   formatPercent,
   formatTime,
   getHarnessLabel,
+  type HarnessId,
   type RecordSortKey,
   type SortOrder,
   type UsageRecord,
@@ -99,7 +100,7 @@ function DetailItem({ label, value, mono = false }: { label: string; value: stri
   );
 }
 
-function IdentifierItem({ label, value }: { label: string; value: string }) {
+export function IdentifierItem({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
@@ -121,7 +122,7 @@ function IdentifierItem({ label, value }: { label: string; value: string }) {
 
 export function useRequestDetail(
   records: UsageRecord[] = [],
-  actions: { onSameModel?: (model: string) => void; onSameSession?: (sessionId: string) => void } = {},
+  actions: { onSameModel?: (model: string) => void; onSameSession?: (harness: HarnessId, sessionId: string) => void } = {},
 ) {
   const [detail, setDetail] = useState<UsageRecord | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -198,9 +199,9 @@ export function useRequestDetail(
               {detail.contextUsageRatio !== undefined && <DetailItem label="请求时上下文占用" value={formatPercent(detail.contextUsageRatio)} />}
               <IdentifierItem label="会话 ID" value={detail.sessionId} />
               <IdentifierItem label="请求 ID" value={detail.requestId} />
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className={cn("grid gap-2 pt-1", actions.onSameSession ? "grid-cols-2" : "grid-cols-1")}>
                 <Button type="button" variant="outline" size="sm" onClick={() => { actions.onSameModel?.(detail.model); closeDetail(); }}>查看同模型</Button>
-                <Button type="button" variant="outline" size="sm" onClick={() => { actions.onSameSession?.(detail.sessionId); closeDetail(); }}>查看同会话</Button>
+                {actions.onSameSession && <Button type="button" variant="outline" size="sm" onClick={() => { actions.onSameSession?.(detail.harness, detail.sessionId); closeDetail(); }}>查看会话详情</Button>}
               </div>
             </div>
             <details className="shrink-0 border-t border-border/70 px-5 py-3.5 text-xs leading-5 text-muted-foreground">

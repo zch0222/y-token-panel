@@ -164,6 +164,27 @@ test("模型页展示费用构成、目录单价和未定价模型", async ({ pa
   await expect(table).toContainText("未定价");
 });
 
+test("会话列表展示 KPI 与表格，点击会话进入详情并可返回", async ({ page }) => {
+  const requests = await mockUsageApi(page);
+  await page.goto("/?view=sessions&range=all");
+
+  await expect(page.getByRole("heading", { name: "会话", exact: true })).toBeVisible();
+  await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/sessions")).toBe(true);
+  await expect(page.getByRole("region", { name: "会话数" })).toContainText("2");
+  await expect(page.getByRole("region", { name: "会话缓存命中率分布" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "会话列表" })).toContainText("session-1");
+
+  await page.getByRole("row", { name: "打开会话 session-1 详情" }).click();
+  await expect(page.getByRole("heading", { name: "会话详情" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "缓存命中率", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "逐请求 Token 构成与缓存命中率" })).toBeVisible();
+  await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/records" && url.searchParams.get("session") === "session-1")).toBe(true);
+
+  await page.getByRole("button", { name: "返回会话列表" }).first().click();
+  await expect(page.getByRole("heading", { name: "会话", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "会话列表" })).toBeVisible();
+});
+
 test("旧分析 URL 映射到新的 Token 供应商页", async ({ page }) => {
   await mockUsageApi(page);
   await page.goto("/?view=analysis&dimension=provider");

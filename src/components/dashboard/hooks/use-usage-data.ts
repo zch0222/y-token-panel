@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchUsageRecordsPage, fetchUsageStats, fetchUsageView, syncUsageResult, downloadUsageCsv } from "@/lib/usage-api";
+import { fetchUsageRecordsPage, fetchUsageSessions, fetchUsageSessionDetail, fetchUsageStats, fetchUsageView, syncUsageResult, downloadUsageCsv } from "@/lib/usage-api";
 import type { DashboardRoute } from "@/lib/dashboard-url";
 import { UsageDashboardController, type UsageDashboardState } from "@/lib/usage-dashboard-controller";
 
@@ -10,13 +10,19 @@ export function useUsageData(route: DashboardRoute, autoRefresh: number, setRout
   const [search, setSearchState] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [searchPending, setSearchPending] = useState(false);
+  const [sessionSearch, setSessionSearchState] = useState("");
+  const [debouncedSessionSearch, setDebouncedSessionSearch] = useState("");
+  const [sessionSearchPending, setSessionSearchPending] = useState(false);
   const [exporting, setExporting] = useState(false);
   const debounce = useRef<number | null>(null);
+  const sessionDebounce = useRef<number | null>(null);
 
   const controller = useMemo(() => new UsageDashboardController({
     fetchView: fetchUsageView,
     fetchRecords: fetchUsageRecordsPage,
     fetchStats: fetchUsageStats,
+    fetchSessions: fetchUsageSessions,
+    fetchSessionDetail: fetchUsageSessionDetail,
     syncUsage: syncUsageResult,
   }), []);
 
@@ -30,7 +36,13 @@ export function useUsageData(route: DashboardRoute, autoRefresh: number, setRout
     controller.setPageSize(route.logs.pageSize);
     controller.setPage(route.logs.page);
     controller.setStatsEnabled(route.view === "tokens" && route.tokensTab === "calendar");
-  }, [controller, route, debouncedSearch, enabled]);
+    controller.setSessionsQuery(
+      route.view === "sessions" && !route.session
+        ? { ...route.sessions, search: debouncedSessionSearch.trim() || undefined }
+        : null,
+    );
+    controller.setSessionDetail(route.view === "sessions" ? route.session : null);
+  }, [controller, route, debouncedSearch, debouncedSessionSearch, enabled]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -57,6 +69,17 @@ export function useUsageData(route: DashboardRoute, autoRefresh: number, setRout
     }, 250);
   };
 
+  const setSessionSearch = (value: string) => {
+    setSessionSearchState(value);
+    setSessionSearchPending(true);
+    if (sessionDebounce.current !== null) window.clearTimeout(sessionDebounce.current);
+    sessionDebounce.current = window.setTimeout(() => {
+      sessionDebounce.current = null;
+      setDebouncedSessionSearch(value);
+      setSessionSearchPending(false);
+    }, 250);
+  };
+
   const exportCsv = async (includeLogFilters: boolean): Promise<boolean> => {
     if (exporting) return false;
     setExporting(true);
@@ -77,6 +100,8 @@ export function useUsageData(route: DashboardRoute, autoRefresh: number, setRout
       view: { data: null, loading: true, updating: false, error: null },
       records: { data: null, loading: true, updating: false, error: null },
       stats: { data: null, loading: false, updating: false, error: null },
+      sessions: { data: null, loading: false, updating: false, error: null },
+      session: { data: null, loading: false, updating: false, error: null },
       syncing: false,
       refreshing: false,
       harnessSyncing: [],
@@ -86,9 +111,12 @@ export function useUsageData(route: DashboardRoute, autoRefresh: number, setRout
     search,
     setSearch,
     searchPending,
+    sessionSearch,
+    setSessionSearch,
+    sessionSearchPending,
     refresh: () => void controller.refresh(),
     exportCsv,
     exporting,
-    updating: Boolean(state && (state.view.updating || state.records.updating || state.stats.updating)),
+    updating: Boolean(state && (state.view.updating || state.records.updating || state.stats.updating || state.sessions.updating || state.session.updating)),
   };
 }

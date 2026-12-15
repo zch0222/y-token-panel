@@ -2,10 +2,13 @@ import type { ModelPricingInfo } from "@/lib/model-pricing";
 import type {
   HarnessId,
   RecordSortKey,
+  SessionListQuery,
   SortOrder,
   UsageQueryFilters,
   UsageRecordFilters,
   UsageRecordsPage,
+  UsageSessionDetail,
+  UsageSessionsView,
   UsageStatsView,
   UsageSyncResult,
   UsageView,
@@ -22,6 +25,7 @@ export function usageQuerySearch(filters: UsageRecordFilters, extra: Record<stri
     billing: filters.billing,
     ...(filters.status && { status: filters.status }),
     ...(filters.search && { search: filters.search }),
+    ...(filters.session && { session: filters.session }),
     ...extra,
   }).toString();
 }
@@ -48,6 +52,34 @@ export async function fetchUsageStats(filters: UsageQueryFilters): Promise<Usage
   const response = await fetch(`/api/usage/stats?${usageQuerySearch({ ...filters, range: "all", start: undefined, end: undefined })}`, { cache: "no-store" });
   if (!response.ok) throw new Error("读取用量日历失败");
   return (await response.json()) as UsageStatsView;
+}
+
+export async function fetchUsageSessions(
+  filters: UsageQueryFilters,
+  query: SessionListQuery,
+): Promise<UsageSessionsView> {
+  const search = usageQuerySearch(filters, {
+    page: String(query.page),
+    pageSize: String(query.pageSize),
+    sort: query.sort,
+    order: query.order,
+    ...(query.search && { search: query.search }),
+  });
+  const response = await fetch(`/api/usage/sessions?${search}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("读取会话统计失败");
+  return (await response.json()) as UsageSessionsView;
+}
+
+export async function fetchUsageSessionDetail(
+  harness: HarnessId,
+  sessionId: string,
+): Promise<UsageSessionDetail> {
+  const params = new URLSearchParams({ harness, sessionId });
+  const response = await fetch(`/api/usage/sessions/detail?${params}`, { cache: "no-store" });
+  if (!response.ok) {
+    throw new Error(response.status === 404 ? "未找到该会话，可能尚未同步或已被清理" : "读取会话详情失败");
+  }
+  return (await response.json()) as UsageSessionDetail;
 }
 
 export async function syncUsageResult(harness?: HarnessId): Promise<UsageSyncResult> {

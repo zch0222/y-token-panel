@@ -159,6 +159,8 @@ export interface UsageQueryFilters {
 export interface LogFilters {
   status?: UsageRecord["status"];
   search?: string;
+  /** 精确匹配 session_id；会话详情页的请求表用。 */
+  session?: string;
 }
 
 export type UsageRecordFilters = UsageQueryFilters & LogFilters;
@@ -361,6 +363,123 @@ export interface GroupStat extends UsageSummary {
   lastUsed: number;
 }
 
+export type SessionSortKey =
+  | "lastActive"
+  | "startedAt"
+  | "duration"
+  | "requests"
+  | "tokens"
+  | "cacheRate"
+  | "costUsd"
+  | "speed";
+
+export interface SessionModelShare {
+  model: string;
+  provider: string;
+  requests: number;
+  tokens: number;
+}
+
+/** key = `${harness}:${sessionId}`，lastUsed = endedAt。 */
+export interface UsageSessionStat extends GroupStat {
+  harness: HarnessId;
+  sessionId: string;
+  /** 请求数最多的项目（并列取码元序最小）。 */
+  project: string;
+  projects: string[];
+  models: SessionModelShare[];
+  startedAt: number;
+  endedAt: number;
+}
+
+export interface SessionCacheRateBucket {
+  from: number;
+  to: number;
+  label: string;
+  sessions: number;
+  tokens: number;
+}
+
+export interface SessionScatterPoint {
+  harness: HarnessId;
+  sessionId: string;
+  project: string;
+  tokens: number;
+  cacheRate: number;
+  requests: number;
+}
+
+export interface UsageSessionsOverview {
+  sessionCount: number;
+  /** 上报了可缓存输入（cacheableInputTokens > 0）的会话数。 */
+  cacheReportedSessions: number;
+  /** cacheReportedSessions 个会话的命中率中位数。 */
+  cacheRateMedian: number | null;
+  tokensMedian: number | null;
+  tokensMean: number | null;
+  requestsMean: number | null;
+  /** 仅统计请求数 ≥ 2 的会话的时长中位数。 */
+  durationMedianMs: number | null;
+  /** 固定 10 桶：[0,.1)…[.9,1]，标签 "0–10%"…"90–100%"。 */
+  cacheRateBuckets: SessionCacheRateBucket[];
+  /** 上报缓存且有 Tokens 的会话，按 tokens 取前 SESSION_SCATTER_MAX_POINTS。 */
+  scatter: SessionScatterPoint[];
+  scatterTruncated: boolean;
+}
+
+export interface UsageSessionsView {
+  revision: number;
+  snapshotAvailable: boolean;
+  overview: UsageSessionsOverview;
+  /** 搜索后的会话总数。 */
+  total: number;
+  page: number;
+  pageSize: number;
+  sessions: UsageSessionStat[];
+}
+
+export interface SessionListQuery {
+  search?: string;
+  page: number;
+  pageSize: number;
+  sort: SessionSortKey;
+  order: SortOrder;
+}
+
+export interface SessionTimelinePoint {
+  id: string;
+  timestamp: number;
+  model: string;
+  status: "success" | "error";
+  hasTokenUsage: boolean;
+  inputTokens: number;
+  /** max(0, cacheable - cacheRead - cacheCreation)，与 tokenComposition 同口径。 */
+  freshInputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  cacheableInputTokens: number;
+  totalTokens: number;
+  /** cacheable = 0 时为 null。 */
+  cacheRate: number | null;
+  costUsd: number | null;
+  firstTokenMs: number | null;
+  speed: number | null;
+  durationMs: number | null;
+  contextUsageRatio: number | null;
+}
+
+export interface UsageSessionDetail {
+  revision: number;
+  /** 整个会话的聚合（含首字统计），不受全局筛选影响。 */
+  session: UsageSessionStat;
+  /** 按时间升序；超过 SESSION_TIMELINE_MAX_POINTS 时保留最近的请求。 */
+  timeline: SessionTimelinePoint[];
+  timelineTruncated: boolean;
+  /** 会话内按模型聚合（key = model），含首字统计。 */
+  models: GroupStat[];
+}
+
 export interface TrendPoint {
   key: string;
   label: string;
@@ -507,7 +626,7 @@ export function filterUsageRecords(
     .sort((a, b) => b.timestamp - a.timestamp);
 }
 
-function getCacheableInputTokens(record: UsageRecord): number {
+export function getCacheableInputTokens(record: UsageRecord): number {
   if (record.inputTokenSemantics === "total") return record.inputTokens;
   return record.inputTokens + record.cacheReadTokens + record.cacheCreationTokens;
 }

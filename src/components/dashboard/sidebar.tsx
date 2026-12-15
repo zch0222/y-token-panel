@@ -9,6 +9,7 @@ import {
   Ellipsis,
   LayoutDashboard,
   ListChecks,
+  MessagesSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Tags,
@@ -52,6 +53,7 @@ const navigationGroups: Array<{ label: string; items: NavItem[] }> = [
       { id: "overview", label: "总览", icon: LayoutDashboard },
       { id: "performance", label: "性能", icon: Gauge },
       { id: "tokens", label: "Token 用量", icon: Coins },
+      { id: "sessions", label: "会话", icon: MessagesSquare },
       { id: "models", label: "模型与价格", icon: Boxes },
       { id: "logs", label: "请求日志", icon: ListChecks },
     ],
@@ -143,7 +145,7 @@ export function TabletNavigation({
   onOpenNavigation,
 }: Pick<SidebarProps, "view" | "onViewChange"> & { onOpenNavigation: () => void }) {
   return (
-    <nav className="hidden h-12 items-center gap-1 border-b border-border/70 px-5 md:flex lg:hidden" aria-label="平板导航">
+    <nav className="hidden h-12 items-center gap-1 overflow-x-auto border-b border-border/70 px-5 md:flex lg:hidden" aria-label="平板导航">
       {primaryTabs.map((item) => {
         const Icon = item.icon;
         return (

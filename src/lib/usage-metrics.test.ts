@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatDateTime,
+  formatDuration,
+  shortSessionId,
   tokenComposition,
   crossBreakdown,
   firstTokenView,
@@ -186,5 +189,28 @@ describe("tokenComposition", () => {
   it("拆分新鲜输入、缓存读写与输出，并防止负输入", () => {
     expect(tokenComposition({ cacheableInputTokens: 100, cacheReadTokens: 30, cacheCreationTokens: 20, outputTokens: 10 })).toEqual({ freshInput: 50, cacheRead: 30, cacheWrite: 20, output: 10 });
     expect(tokenComposition({ cacheableInputTokens: 10, cacheReadTokens: 30, cacheCreationTokens: 20, outputTokens: 5 }).freshInput).toBe(0);
+  });
+});
+
+describe("formatDuration / formatDateTime / shortSessionId", () => {
+  it("时长按秒、分、时、天逐级显示两段", () => {
+    expect(formatDuration(12_000)).toBe("12 秒");
+    expect(formatDuration(999)).toBe("0 秒");
+    expect(formatDuration(5 * 60_000 + 3_000)).toBe("5 分 03 秒");
+    expect(formatDuration(2 * 3_600_000 + 7 * 60_000)).toBe("2 小时 07 分");
+    expect(formatDuration(27 * 3_600_000)).toBe("1 天 3 小时");
+    expect(formatDuration(Number.NaN)).toBe("—");
+  });
+
+  it("formatDateTime 输出本地 YYYY-MM-DD HH:mm:ss", () => {
+    expect(formatDateTime(new Date(2026, 0, 5, 9, 8, 7).getTime())).toMatch(
+      /^2026-01-05 09:08:07$/,
+    );
+  });
+
+  it("shortSessionId 只折叠超过 16 字符的 ID", () => {
+    expect(shortSessionId("short")).toBe("short");
+    expect(shortSessionId("0123456789abcdef")).toBe("0123456789abcdef");
+    expect(shortSessionId("0123456789abcdefg1234")).toBe("01234567…1234");
   });
 });

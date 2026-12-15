@@ -19,6 +19,8 @@ import {
 } from "@/lib/model-pricing-file";
 import {
   buildRecordsPage,
+  buildSessionDetail,
+  buildSessionsView,
   buildStatsView,
   buildUsageView,
   findAllUsageRecords,
@@ -31,12 +33,15 @@ import {
   HARNESS_OPTIONS,
   type HarnessId,
   type RecordSortKey,
+  type SessionListQuery,
   type SortOrder,
   type UsageQueryFilters,
   type UsageRecordFilters,
   type UsageRecord,
   type UsageRecordsPage,
   type UsageResponse,
+  type UsageSessionDetail,
+  type UsageSessionsView,
   type UsageSnapshotResponse,
   type UsageSource,
   type UsageStatsView,
@@ -2664,6 +2669,24 @@ export class UsageStore {
   ): UsageRecordsPage {
     return this.readTransaction(() =>
       buildRecordsPage(this.db, filters, page, pageSize, now, this.statusRow().revision, sort, order),
+    );
+  }
+
+  /** 会话维度列表：全局筛选约束会话聚合口径；首字统计只补当前页。 */
+  querySessions(
+    filters: UsageQueryFilters,
+    query: SessionListQuery,
+    now = new Date(),
+  ): UsageSessionsView {
+    return this.readTransaction(() =>
+      buildSessionsView(this.db, filters, query, now, this.getStatus()),
+    );
+  }
+
+  /** 会话详情：整会话聚合（含首字与模型分组），忽略全局筛选；不存在返回 null。 */
+  querySessionDetail(harness: HarnessId, sessionId: string): UsageSessionDetail | null {
+    return this.readTransaction(() =>
+      buildSessionDetail(this.db, harness, sessionId, this.statusRow().revision),
     );
   }
 

@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_USAGE_FILTERS,
+  type HarnessId,
   type UsageQueryFilters,
   type UsageRecordsPage,
+  type UsageSessionDetail,
+  type UsageSessionsView,
   type UsageStatsView,
   type UsageSyncResult,
   type UsageView,
@@ -194,6 +197,55 @@ function statsPayload(revision: number): UsageStatsView {
     dailyModels: [],
     dailyModelsTruncated: false,
     monthlyModels: [],
+  };
+}
+
+function sessionsPayload(revision: number, total = 0): UsageSessionsView {
+  return {
+    revision,
+    snapshotAvailable: true,
+    overview: {
+      sessionCount: total,
+      cacheReportedSessions: 0,
+      cacheRateMedian: null,
+      tokensMedian: null,
+      tokensMean: null,
+      requestsMean: null,
+      durationMedianMs: null,
+      cacheRateBuckets: [],
+      scatter: [],
+      scatterTruncated: false,
+    },
+    total,
+    page: 0,
+    pageSize: 20,
+    sessions: [],
+  };
+}
+
+function sessionDetailPayload(
+  revision: number,
+  harness: HarnessId,
+  id: string,
+): UsageSessionDetail {
+  const summary = viewPayload(revision).summary;
+  return {
+    revision,
+    session: {
+      ...summary,
+      key: `${harness}:${id}`,
+      lastUsed: revision * 1000,
+      harness,
+      sessionId: id,
+      project: "project-a",
+      projects: ["project-a"],
+      models: [],
+      startedAt: 0,
+      endedAt: revision * 1000,
+    },
+    timeline: [],
+    timelineTruncated: false,
+    models: [],
   };
 }
 
@@ -735,6 +787,148 @@ describe("UsageDashboardController", () => {
     await flushPromises();
     expect(controller.getState().harnessSyncing).toEqual([]);
     expect(controller.getState().syncError).toBe("claude scan broken");
+    controller.stop();
+  });
+
+  it("会话段仅在启用后拉取，并随筛选与 revision 变化重查；停用后不再拉取", async () => {
+    const env = createEnvironment();
+    let revision = 1;
+    const fetchView = vi.fn(async () => viewPayload(revision));
+    const fetchRecords = vi.fn(async () => recordsPayload(0));
+    const fetchSessions = vi.fn(async () => sessionsPayload(revision, 7));
+    const syncUsage = vi.fn(async () => syncPayload(revision));
+    const controller = new UsageDashboardController({
+      fetchView,
+      fetchRecords,
+      fetchSessions,
+      syncUsage,
+      environment: env.environment,
+    });
+
+    controller.start();
+    await flushPromises();
+    // 未启用：不发会话请求，但 state 提供空段。
+    expect(fetchSessions).not.toHaveBeenCalled();
+    expect(controller.getState().sessions).toMatchObject({
+      data: null,
+      loading: false,
+      updating: false,
+      error: null,
+    });
+
+    const query = { page: 0, pageSize: 20, sort: "lastActive" as const, order: "desc" as const };
+    controller.setSessionsQuery(query);
+    await flushPromises();
+    expect(fetchSessions).toHaveBeenCalledTimes(1);
+    expect(fetchSessions).toHaveBeenLastCalledWith(DEFAULT_USAGE_FILTERS, query);
+    expect(controller.getState().sessions.data?.total).toBe(7);
+
+    // 相同查询不再拉取；按值比较。
+    controller.setSessionsQuery({ ...query });
+    await flushPromises();
+    expect(fetchSessions).toHaveBeenCalledTimes(1);
+
+    // 查询变化（页/排序/搜索）触发拉取。
+    controller.setSessionsQuery({ ...query, page: 1 });
+    await flushPromises();
+    expect(fetchSessions).toHaveBeenCalledTimes(2);
+    controller.setSessionsQuery({ ...query, search: "sess" });
+    await flushPromises();
+    expect(fetchSessions).toHaveBeenCalledTimes(3);
+
+    // 筛选变化：随视图一起重查会话段。
+    controller.setFilters(SEVEN_DAYS);
+    await flushPromises();
+    expect(fetchSessions).toHaveBeenCalledTimes(4);
+    expect(fetchSessions).toHaveBeenLastCalledWith(SEVEN_DAYS, { ...query, search: "sess" });
+
+    // 同步推进 revision：会话段一起追平。
+    revision = 2;
+    await controller.refresh();
+    await flushPromises();
+    expect(fetchSessions).toHaveBeenCalledTimes(5);
+    expect(controller.getState().sessions.data?.revision).toBe(2);
+
+    // 停用（null）后筛选变化与同步都不再拉取；已取数据保留。
+    controller.setSessionsQuery(null);
+    controller.setFilters(DEFAULT_USAGE_FILTERS);
+    await flushPromises();
+    expect(fetchSessions).toHaveBeenCalledTimes(5);
+    expect(controller.getState().sessions.data?.total).toBe(7);
+    controller.stop();
+  });
+
+  it("会话详情按目标拉取，切换目标清空旧数据，同目标为 no-op，revision 变化重查", async () => {
+    const env = createEnvironment();
+    let revision = 1;
+    const fetchSessionDetail = vi.fn((harness: HarnessId, id: string) =>
+      Promise.resolve(sessionDetailPayload(revision, harness, id)),
+    );
+    const controller = new UsageDashboardController({
+      fetchView: async () => viewPayload(revision),
+      fetchRecords: async () => recordsPayload(0),
+      fetchSessionDetail,
+      syncUsage: async () => syncPayload(revision),
+      environment: env.environment,
+    });
+
+    controller.start();
+    await flushPromises();
+    expect(fetchSessionDetail).not.toHaveBeenCalled();
+    expect(controller.getState().session).toMatchObject({
+      data: null,
+      loading: false,
+      error: null,
+    });
+
+    controller.setSessionDetail({ harness: "claude", id: "s1" });
+    await flushPromises();
+    expect(fetchSessionDetail).toHaveBeenCalledTimes(1);
+    expect(fetchSessionDetail).toHaveBeenLastCalledWith("claude", "s1");
+    expect(controller.getState().session.data?.session.sessionId).toBe("s1");
+
+    // 同目标：不重复拉取。
+    controller.setSessionDetail({ harness: "claude", id: "s1" });
+    await flushPromises();
+    expect(fetchSessionDetail).toHaveBeenCalledTimes(1);
+
+    // 筛选变化不碰详情段。
+    controller.setFilters(SEVEN_DAYS);
+    await flushPromises();
+    expect(fetchSessionDetail).toHaveBeenCalledTimes(1);
+
+    // 切换到不同会话：先清空再拉取新目标。
+    controller.setSessionDetail({ harness: "qoder", id: "s2" });
+    expect(controller.getState().session).toMatchObject({ data: null, loading: true });
+    await flushPromises();
+    expect(fetchSessionDetail).toHaveBeenCalledTimes(2);
+    expect(fetchSessionDetail).toHaveBeenLastCalledWith("qoder", "s2");
+    expect(controller.getState().session.data?.session.sessionId).toBe("s2");
+
+    // revision 变化：详情段随重查追平。
+    revision = 2;
+    await controller.refresh();
+    await flushPromises();
+    expect(fetchSessionDetail).toHaveBeenCalledTimes(3);
+    expect(controller.getState().session.data?.revision).toBe(2);
+
+    // 关闭详情（null）：清空且不再拉取；后续同步也不重查详情。
+    controller.setSessionDetail(null);
+    expect(controller.getState().session.data).toBeNull();
+    revision = 3;
+    await controller.refresh();
+    await flushPromises();
+    expect(fetchSessionDetail).toHaveBeenCalledTimes(3);
+
+    // 在途响应在详情关闭后不得回填旧数据。
+    const pending = deferred<UsageSessionDetail>();
+    fetchSessionDetail.mockReturnValueOnce(pending.promise);
+    controller.setSessionDetail({ harness: "claude", id: "s3" });
+    expect(controller.getState().session).toMatchObject({ data: null, loading: true });
+    controller.setSessionDetail(null);
+    pending.resolve(sessionDetailPayload(revision, "claude", "s3"));
+    await flushPromises();
+    expect(controller.getState().session).toMatchObject({ data: null, loading: false, error: null });
     controller.stop();
   });
 });

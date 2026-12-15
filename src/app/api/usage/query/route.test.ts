@@ -9,6 +9,8 @@ import { GET as queryUsageStats } from "@/app/api/usage/stats/route";
 import { GET as queryUsageRecords } from "@/app/api/usage/records/route";
 import { GET as queryRecordDetail } from "@/app/api/usage/records/detail/route";
 import { GET as exportUsageRecords } from "@/app/api/usage/export/route";
+import { GET as queryUsageSessions } from "@/app/api/usage/sessions/route";
+import { GET as querySessionDetail } from "@/app/api/usage/sessions/detail/route";
 
 vi.mock("next/server", () => ({ connection: async () => undefined }));
 
@@ -236,5 +238,77 @@ describe("M6 查询 API", () => {
       new Request("http://localhost/api/usage/export?billing=xyz"),
     );
     expect(invalid.status).toBe(400);
+  });
+
+  it("会话列表返回聚合、概览与 revision 头，非法排序返回 400", async () => {
+    const response = await queryUsageSessions(
+      new Request("http://localhost/api/usage/sessions?range=all"),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("X-Usage-Revision")).toBe("1");
+    const view = (await response.json()) as {
+      snapshotAvailable: boolean;
+      overview: { sessionCount: number; cacheRateBuckets: unknown[] };
+      total: number;
+      sessions: Array<{ key: string; harness: string; sessionId: string; requests: number }>;
+    };
+    expect(view.snapshotAvailable).toBe(true);
+    // 3 条记录共享 session-1，但跨两个 harness：(claude, session-1) 与 (qoder, session-1)。
+    expect(view.overview.sessionCount).toBe(2);
+    expect(view.total).toBe(2);
+    expect(view.overview.cacheRateBuckets).toHaveLength(10);
+    expect(view.sessions.map((session) => session.key).sort()).toEqual([
+      "claude:session-1",
+      "qoder:session-1",
+    ]);
+    const claude = view.sessions.find((session) => session.harness === "claude")!;
+    expect(claude.requests).toBe(2);
+
+    const invalid = await queryUsageSessions(
+      new Request("http://localhost/api/usage/sessions?sort=nope"),
+    );
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: "sort 参数非法" });
+  });
+
+  it("会话详情返回整会话聚合，缺失返回 404，非法参数返回 400", async () => {
+    const found = await querySessionDetail(
+      new Request(
+        "http://localhost/api/usage/sessions/detail?harness=claude&sessionId=session-1",
+      ),
+    );
+    expect(found.status).toBe(200);
+    expect(found.headers.get("X-Usage-Revision")).toBe("1");
+    const detail = (await found.json()) as {
+      session: { requests: number; sessionId: string };
+      timeline: Array<{ timestamp: number }>;
+      models: unknown[];
+    };
+    expect(detail.session.sessionId).toBe("session-1");
+    expect(detail.session.requests).toBe(2);
+    expect(detail.timeline).toHaveLength(2);
+    expect(detail.models.length).toBeGreaterThan(0);
+
+    const missing = await querySessionDetail(
+      new Request(
+        "http://localhost/api/usage/sessions/detail?harness=claude&sessionId=missing",
+      ),
+    );
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "未找到该会话" });
+
+    const badHarness = await querySessionDetail(
+      new Request(
+        "http://localhost/api/usage/sessions/detail?harness=nope&sessionId=session-1",
+      ),
+    );
+    expect(badHarness.status).toBe(400);
+    const emptyId = await querySessionDetail(
+      new Request(
+        "http://localhost/api/usage/sessions/detail?harness=claude&sessionId=",
+      ),
+    );
+    expect(emptyId.status).toBe(400);
   });
 });

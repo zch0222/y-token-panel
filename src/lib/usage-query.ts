@@ -6,6 +6,8 @@ import {
   type FirstTokenStats,
 } from "@/lib/first-token";
 import {
+  getAggregateTokensPerSecond,
+  getEstimatedTokensPerSecond,
   SPEED_ESTIMATE_MIN_DURATION_MS,
   SPEED_ESTIMATE_MIN_OUTPUT_TOKENS,
 } from "@/lib/speed";
@@ -13,6 +15,7 @@ import {
   BILLING_OPTIONS,
   compareBreakdownRows,
   createTrendPoints,
+  getCacheableInputTokens,
   getTrendGranularity,
   HARNESS_OPTIONS,
   RANGE_OPTIONS,
@@ -34,7 +37,15 @@ import {
   type UsageRecordFilters,
   type UsageRecordsPage,
   type RecordSortKey,
+  type SessionListQuery,
+  type SessionScatterPoint,
+  type SessionSortKey,
+  type SessionTimelinePoint,
   type SortOrder,
+  type UsageSessionDetail,
+  type UsageSessionsOverview,
+  type UsageSessionsView,
+  type UsageSessionStat,
   type UsageSource,
   type UsageStatsView,
   type UsageSummary,
@@ -1171,6 +1182,11 @@ function recordFilterSql(filters: UsageRecordFilters, now: Date): FilterSql {
     query.where += " AND status = ?";
     query.params.push(filters.status);
   }
+  if (filters.session) {
+    // 精确匹配会话 ID；会话详情页的请求表靠它取数。
+    query.where += " AND session_id = ?";
+    query.params.push(filters.session);
+  }
   if (filters.search) {
     // 按字面匹配，ID 或模型名里的 % 和 _ 也可直接检索。
     const fields = ["model", "project", "request_id", "session_id"];
@@ -1377,6 +1393,11 @@ export function parseUsageQueryParams(searchParams: URLSearchParams): ParseUsage
     if (search.length > MAX_FILTER_TEXT_LENGTH) return { ok: false, error: "search 参数过长" };
     filters.search = search;
   }
+  const session = searchParams.get("session");
+  if (session !== null && session !== "") {
+    if (session.length > MAX_FILTER_TEXT_LENGTH) return { ok: false, error: "session 参数过长" };
+    filters.session = session;
+  }
   for (const key of ["project", "provider", "model"] as const) {
     const value = parseFilterText(searchParams, key);
     if (value === null) return { ok: false, error: `${key} 参数非法` };
@@ -1398,3 +1419,498 @@ export function parseUsageQueryParams(searchParams: URLSearchParams): ParseUsage
   if (order === null) return { ok: false, error: "order 参数非法" };
   return { ok: true, value: { filters, page, pageSize, sort, order } };
 }
+
+// ---------------------------------------------------------------------------
+// 会话维度：会话列表（受全局筛选影响，聚合只计命中记录）与会话详情（整会话）。
+// ---------------------------------------------------------------------------
+
+/** 散点图最多返回的会话数（按 Tokens 取前 N）。 */
+export const SESSION_SCATTER_MAX_POINTS = 500;
+/** 会话详情逐请求时间线最多返回的请求数（保留最近）。 */
+export const SESSION_TIMELINE_MAX_POINTS = 2000;
+
+interface SessionAggregateRow extends SummaryRow {
+  harness: HarnessId;
+  session_id: string;
+  project: string;
+  model: string;
+  provider: string;
+  credited_credits: number;
+  started_at: number;
+  ended_at: number;
+}
+
+interface SessionModelRollup {
+  model: string;
+  provider: string;
+  requests: number;
+  tokens: number;
+}
+
+interface SessionRollup {
+  harness: HarnessId;
+  sessionId: string;
+  totals: SummaryRow;
+  /** 会话固定单 Harness，只存一个 credited_credits 累计即可。 */
+  creditedCredits: number;
+  hasCredited: boolean;
+  startedAt: number;
+  endedAt: number;
+  projects: Map<string, number>;
+  models: Map<string, SessionModelRollup>;
+}
+
+/**
+ * 一条 SQL 按 (harness, session_id, project, model, provider) 聚合，JS 再按
+ * (harness, session_id) rollup 出整会话。与 mergeDimensionRows 不同：一个会话
+ * 有多行同 Harness 明细，credited_credits 必须累加而不是覆盖。
+ */
+function querySessionRollups(
+  db: DatabaseSync,
+  where: string,
+  params: Array<string | number>,
+): SessionRollup[] {
+  const rows = db
+    .prepare(
+      `SELECT harness, session_id, project, model, provider,
+        ${SUMMARY_SQL}, ${CREDITED_CREDITS_SQL},
+        MIN(timestamp_ms) AS started_at, MAX(timestamp_ms) AS ended_at
+       FROM usage_records WHERE ${where}
+       GROUP BY harness, session_id, project, model, provider`,
+    )
+    .all(...params) as unknown as SessionAggregateRow[];
+
+  const bySession = new Map<string, SessionRollup>();
+  for (const row of rows) {
+    const mapKey = `${row.harness}:${row.session_id}`;
+    let rollup = bySession.get(mapKey);
+    if (rollup === undefined) {
+      rollup = {
+        harness: row.harness,
+        sessionId: row.session_id,
+        totals: emptySummaryRow(),
+        creditedCredits: 0,
+        hasCredited: false,
+        startedAt: row.started_at,
+        endedAt: row.ended_at,
+        projects: new Map(),
+        models: new Map(),
+      };
+      bySession.set(mapKey, rollup);
+    }
+    addSummaryRow(rollup.totals, row);
+    if (row.has_credit === 1) {
+      rollup.hasCredited = true;
+      rollup.creditedCredits += row.credited_credits;
+    }
+    rollup.startedAt = Math.min(rollup.startedAt, row.started_at);
+    rollup.endedAt = Math.max(rollup.endedAt, row.ended_at);
+    rollup.projects.set(
+      row.project,
+      (rollup.projects.get(row.project) ?? 0) + row.requests,
+    );
+    let model = rollup.models.get(row.model);
+    if (model === undefined) {
+      model = { model: row.model, provider: row.provider, requests: 0, tokens: 0 };
+      rollup.models.set(row.model, model);
+    }
+    model.requests += row.requests;
+    model.tokens += row.tokens;
+    if (row.provider < model.provider) model.provider = row.provider;
+  }
+  return Array.from(bySession.values());
+}
+
+function compareCodePoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** 由会话 rollup 定稿为 UsageSessionStat；firstToken 由调用方按需补入。 */
+function finalizeSessionRollup(
+  rollup: SessionRollup,
+  firstToken: FirstTokenStats = EMPTY_FIRST_TOKEN,
+): UsageSessionStat {
+  const creditsByHarness = rollup.hasCredited
+    ? creditsByHarnessFromRows([
+        { harness: rollup.harness, credits: rollup.creditedCredits },
+      ])
+    : [];
+  const projects = Array.from(rollup.projects.entries())
+    .sort((a, b) => b[1] - a[1] || compareCodePoint(a[0], b[0]))
+    .map(([name]) => name);
+  const models = Array.from(rollup.models.values()).sort(
+    (a, b) =>
+      b.tokens - a.tokens ||
+      b.requests - a.requests ||
+      compareCodePoint(a.model, b.model),
+  );
+  return {
+    key: `${rollup.harness}:${rollup.sessionId}`,
+    ...summaryFromRow(rollup.totals, creditsByHarness, firstToken),
+    lastUsed: rollup.endedAt,
+    harness: rollup.harness,
+    sessionId: rollup.sessionId,
+    project: projects[0] ?? "",
+    projects,
+    models,
+    startedAt: rollup.startedAt,
+    endedAt: rollup.endedAt,
+  };
+}
+
+const SESSION_CACHE_RATE_BUCKET_LABELS = [
+  "0–10%",
+  "10–20%",
+  "20–30%",
+  "30–40%",
+  "40–50%",
+  "50–60%",
+  "60–70%",
+  "70–80%",
+  "80–90%",
+  "90–100%",
+];
+
+/** 会话列表概览：基于全部会话（搜索前）计算中位数、命中率分布与散点。 */
+function sessionsOverview(sessions: UsageSessionStat[]): UsageSessionsOverview {
+  const cacheReported = sessions.filter((session) => session.cacheableInputTokens > 0);
+  const buckets = SESSION_CACHE_RATE_BUCKET_LABELS.map((label, index) => ({
+    from: index / 10,
+    to: (index + 1) / 10,
+    label,
+    sessions: 0,
+    tokens: 0,
+  }));
+  for (const session of cacheReported) {
+    const index = Math.min(9, Math.floor(session.cacheRate * 10 + 1e-9));
+    buckets[index]!.sessions += 1;
+    buckets[index]!.tokens += session.tokens;
+  }
+  const withTokens = sessions.filter((session) => session.hasTokens);
+  const durations = sessions
+    .filter((session) => session.requests >= 2)
+    .map((session) => session.endedAt - session.startedAt)
+    .sort((a, b) => a - b);
+  const scatterAll = sessions
+    .filter(
+      (session) =>
+        session.cacheableInputTokens > 0 && session.hasTokens && session.tokens > 0,
+    )
+    .sort((a, b) => b.tokens - a.tokens);
+  const scatter: SessionScatterPoint[] = scatterAll
+    .slice(0, SESSION_SCATTER_MAX_POINTS)
+    .map((session) => ({
+      harness: session.harness,
+      sessionId: session.sessionId,
+      project: session.project,
+      tokens: session.tokens,
+      cacheRate: session.cacheRate,
+      requests: session.requests,
+    }));
+  return {
+    sessionCount: sessions.length,
+    cacheReportedSessions: cacheReported.length,
+    cacheRateMedian: medianOfSorted(
+      cacheReported.map((session) => session.cacheRate).sort((a, b) => a - b),
+    ),
+    tokensMedian: medianOfSorted(
+      withTokens.map((session) => session.tokens).sort((a, b) => a - b),
+    ),
+    tokensMean:
+      withTokens.length > 0
+        ? withTokens.reduce((sum, session) => sum + session.tokens, 0) /
+          withTokens.length
+        : null,
+    requestsMean:
+      sessions.length > 0
+        ? sessions.reduce((sum, session) => sum + session.requests, 0) /
+          sessions.length
+        : null,
+    durationMedianMs: medianOfSorted(durations),
+    cacheRateBuckets: buckets,
+    scatter,
+    scatterTruncated: scatterAll.length > SESSION_SCATTER_MAX_POINTS,
+  };
+}
+
+function emptySessionsOverview(): UsageSessionsOverview {
+  return {
+    sessionCount: 0,
+    cacheReportedSessions: 0,
+    cacheRateMedian: null,
+    tokensMedian: null,
+    tokensMean: null,
+    requestsMean: null,
+    durationMedianMs: null,
+    cacheRateBuckets: SESSION_CACHE_RATE_BUCKET_LABELS.map((label, index) => ({
+      from: index / 10,
+      to: (index + 1) / 10,
+      label,
+      sessions: 0,
+      tokens: 0,
+    })),
+    scatter: [],
+    scatterTruncated: false,
+  };
+}
+
+function sessionSortValue(
+  session: UsageSessionStat,
+  sort: SessionSortKey,
+): number | null {
+  switch (sort) {
+    case "lastActive":
+      return session.endedAt;
+    case "startedAt":
+      return session.startedAt;
+    case "duration":
+      return session.endedAt - session.startedAt;
+    case "requests":
+      return session.requests;
+    case "tokens":
+      return session.hasTokens ? session.tokens : null;
+    case "cacheRate":
+      return session.cacheableInputTokens > 0 ? session.cacheRate : null;
+    case "costUsd":
+      return session.hasCost ? session.costUsd : null;
+    case "speed":
+      return getAggregateTokensPerSecond(
+        session.speedOutputTokens,
+        session.speedDurationMs,
+      );
+  }
+}
+
+/** 空值始终置后；打平按最近活跃降序，再按会话键码元升序。 */
+function compareSessions(
+  a: UsageSessionStat,
+  b: UsageSessionStat,
+  sort: SessionSortKey,
+  order: SortOrder,
+): number {
+  const left = sessionSortValue(a, sort);
+  const right = sessionSortValue(b, sort);
+  if (left === null && right === null) return 0;
+  if (left === null) return 1;
+  if (right === null) return -1;
+  const primary = left - right;
+  if (primary !== 0) return order === "asc" ? primary : -primary;
+  return b.endedAt - a.endedAt || compareCodePoint(a.key, b.key);
+}
+
+/** 只对当前页会话补首字统计：一条带 (harness, session_id) 白名单的排序查询。 */
+function attachPageFirstTokenStats(
+  db: DatabaseSync,
+  where: string,
+  params: Array<string | number>,
+  sessions: UsageSessionStat[],
+): UsageSessionStat[] {
+  if (sessions.length === 0) return sessions;
+  const tuples = sessions.map(() => "(?, ?)").join(", ");
+  const rows = db
+    .prepare(
+      `SELECT harness, session_id, first_token_ms
+       FROM usage_records
+       WHERE ${where} AND first_token_ms IS NOT NULL AND status = 'success'
+         AND (harness, session_id) IN (VALUES ${tuples})
+       ORDER BY first_token_ms`,
+    )
+    .all(
+      ...params,
+      ...sessions.flatMap((session) => [session.harness, session.sessionId]),
+    ) as unknown as Array<{
+    harness: HarnessId;
+    session_id: string;
+    first_token_ms: number;
+  }>;
+
+  const buckets = new Map<string, FirstTokenBuckets>();
+  for (const row of rows) {
+    const key = `${row.harness}:${row.session_id}`;
+    let bucket = buckets.get(key);
+    if (bucket === undefined) {
+      bucket = emptyFirstTokenBuckets();
+      buckets.set(key, bucket);
+    }
+    pushFirstToken(bucket, row.harness, row.first_token_ms);
+  }
+  return sessions.map((session) => {
+    const bucket = buckets.get(`${session.harness}:${session.sessionId}`);
+    return bucket === undefined ? session : { ...session, ...statsOf(bucket) };
+  });
+}
+
+/** 会话列表页：全局筛选约束会话是否出现与其聚合口径；搜索只作用于列表。 */
+export function buildSessionsView(
+  db: DatabaseSync,
+  filters: UsageQueryFilters,
+  query: SessionListQuery,
+  now: Date,
+  status: UsageSyncStatus,
+): UsageSessionsView {
+  if (!status.hasSnapshot) {
+    return {
+      revision: status.revision,
+      snapshotAvailable: false,
+      overview: emptySessionsOverview(),
+      total: 0,
+      page: 0,
+      pageSize: query.pageSize,
+      sessions: [],
+    };
+  }
+  const { where, params } = filterSql(filters, now);
+  const sessions = querySessionRollups(db, where, params).map((rollup) =>
+    finalizeSessionRollup(rollup),
+  );
+  const overview = sessionsOverview(sessions);
+  const needle = query.search?.toLowerCase();
+  const matched =
+    needle === undefined || needle === ""
+      ? sessions
+      : sessions.filter(
+          (session) =>
+            session.sessionId.toLowerCase().includes(needle) ||
+            session.projects.some((project) =>
+              project.toLowerCase().includes(needle),
+            ) ||
+            session.models.some((model) =>
+              model.model.toLowerCase().includes(needle),
+            ),
+        );
+  matched.sort((a, b) => compareSessions(a, b, query.sort, query.order));
+  const total = matched.length;
+  const pageCount = Math.max(1, Math.ceil(total / query.pageSize));
+  const page = Math.min(Math.max(0, query.page), pageCount - 1);
+  const pageSessions = attachPageFirstTokenStats(
+    db,
+    where,
+    params,
+    matched.slice(page * query.pageSize, (page + 1) * query.pageSize),
+  );
+  return {
+    revision: status.revision,
+    snapshotAvailable: true,
+    overview,
+    total,
+    page,
+    pageSize: query.pageSize,
+    sessions: pageSessions,
+  };
+}
+
+/** 会话详情：聚合整会话全部请求（只按 harness + session_id 定位，忽略全局筛选）。 */
+export function buildSessionDetail(
+  db: DatabaseSync,
+  harness: HarnessId,
+  sessionId: string,
+  revision: number,
+): UsageSessionDetail | null {
+  const where = "harness = ? AND session_id = ?";
+  const params: Array<string | number> = [harness, sessionId];
+  const rollups = querySessionRollups(db, where, params);
+  if (rollups.length === 0) return null;
+  const scan = queryAllFirstTokenStats(db, where, params, "%Y-%m-%d %H");
+  const session = finalizeSessionRollup(rollups[0]!, scan.overall);
+  const models = mergeDimensionRows(
+    queryDimensionAggregates(db, where, params, "model"),
+    scan.byDimension.model,
+  );
+  const rows = db
+    .prepare(
+      `SELECT * FROM usage_records WHERE ${where}
+       ORDER BY timestamp_ms DESC, id DESC
+       LIMIT ${SESSION_TIMELINE_MAX_POINTS + 1}`,
+    )
+    .all(...params) as unknown as RecordRow[];
+  const timelineTruncated = rows.length > SESSION_TIMELINE_MAX_POINTS;
+  const timeline: SessionTimelinePoint[] = rows
+    .slice(0, SESSION_TIMELINE_MAX_POINTS)
+    .reverse()
+    .map((row) => {
+      const record = mapRecordRow(row, true);
+      const cacheable = getCacheableInputTokens(record);
+      return {
+        id: record.id,
+        timestamp: record.timestamp,
+        model: record.model,
+        status: record.status,
+        hasTokenUsage: record.hasTokenUsage,
+        inputTokens: record.inputTokens,
+        freshInputTokens: Math.max(
+          0,
+          cacheable - record.cacheReadTokens - record.cacheCreationTokens,
+        ),
+        outputTokens: record.outputTokens,
+        cacheReadTokens: record.cacheReadTokens,
+        cacheCreationTokens: record.cacheCreationTokens,
+        cacheableInputTokens: cacheable,
+        totalTokens: record.totalTokens,
+        cacheRate: cacheable > 0 ? record.cacheReadTokens / cacheable : null,
+        costUsd: record.totalCostUsd ?? null,
+        firstTokenMs: record.firstTokenMs ?? null,
+        speed: getEstimatedTokensPerSecond(record),
+        durationMs: record.estimatedDurationMs ?? null,
+        contextUsageRatio: record.contextUsageRatio ?? null,
+      };
+    });
+  return { revision, session, timeline, timelineTruncated, models };
+}
+
+const SESSION_SORT_VALUES = new Set<string>([
+  "lastActive",
+  "startedAt",
+  "duration",
+  "requests",
+  "tokens",
+  "cacheRate",
+  "costUsd",
+  "speed",
+]);
+
+export type ParseSessionQueryResult =
+  | { ok: true; value: { filters: UsageQueryFilters; query: SessionListQuery } }
+  | { ok: false; error: string };
+
+/** 会话列表参数：复用全局筛选解析（剔除 sort/order/status/session），排序单独校验。 */
+export function parseSessionQueryParams(
+  searchParams: URLSearchParams,
+): ParseSessionQueryResult {
+  const copied = new URLSearchParams(searchParams);
+  for (const key of ["sort", "order", "status", "session"]) copied.delete(key);
+  const parsed = parseUsageQueryParams(copied);
+  if (!parsed.ok) return parsed;
+  const sort = parseEnum(
+    searchParams,
+    "sort",
+    SESSION_SORT_VALUES,
+    "lastActive" as SessionSortKey,
+  );
+  if (sort === null) return { ok: false, error: "sort 参数非法" };
+  const order = parseEnum(
+    searchParams,
+    "order",
+    SORT_ORDER_VALUES,
+    "desc" as SortOrder,
+  );
+  if (order === null) return { ok: false, error: "order 参数非法" };
+  const { search } = parsed.value.filters;
+  const filters = { ...parsed.value.filters };
+  delete filters.search;
+  delete filters.status;
+  delete filters.session;
+  return {
+    ok: true,
+    value: {
+      filters,
+      query: {
+        ...(search !== undefined ? { search } : {}),
+        page: parsed.value.page,
+        pageSize: parsed.value.pageSize,
+        sort,
+        order,
+      },
+    },
+  };
+}
+

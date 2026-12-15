@@ -345,3 +345,31 @@ export function crossBreakdown(
     }))
     .sort(compareCross);
 }
+
+export const SESSION_CACHE_RATE_HELP = "会话命中率 = 该会话内 Σ缓存读取 ÷ Σ可缓存输入；只对上报了缓存字段的会话计算，未上报的会话不计入中位数与分布。";
+
+const pad2 = (value: number) => String(value).padStart(2, "0");
+
+/** 时长文案：秒以下取整秒，之后逐级进位（分→时→天），各显示两段。 */
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  const totalSeconds = Math.floor(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds} 秒`;
+  const minutes = Math.floor(totalSeconds / 60);
+  if (minutes < 60) return `${minutes} 分 ${pad2(totalSeconds % 60)} 秒`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时 ${pad2(minutes % 60)} 分`;
+  const days = Math.floor(hours / 24);
+  return `${days} 天 ${hours % 24} 小时`;
+}
+
+/** 本地时区 "YYYY-MM-DD HH:mm:ss"。 */
+export function formatDateTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
+/** 会话 ID 超过 16 字符时折叠为 前8…后4。 */
+export function shortSessionId(id: string): string {
+  return id.length <= 16 ? id : `${id.slice(0, 8)}…${id.slice(-4)}`;
+}

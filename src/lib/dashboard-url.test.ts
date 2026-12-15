@@ -13,6 +13,8 @@ function route(overrides: Partial<DashboardRoute> = {}): DashboardRoute {
     performanceDimension: overrides.performanceDimension ?? DEFAULT_ROUTE.performanceDimension,
     tokensTab: overrides.tokensTab ?? DEFAULT_ROUTE.tokensTab,
     logs: { ...DEFAULT_ROUTE.logs, ...overrides.logs },
+    sessions: { ...DEFAULT_ROUTE.sessions, ...overrides.sessions },
+    session: overrides.session === undefined ? DEFAULT_ROUTE.session : overrides.session,
   };
 }
 
@@ -107,6 +109,15 @@ describe("serializeDashboardRoute", () => {
         logs: { sort: "costUsd", order: "asc", page: 3, pageSize: 50, status: "error" },
       }),
       route({
+        view: "sessions",
+        sessions: { sort: "cacheRate", order: "asc", page: 2, pageSize: 50 },
+      }),
+      route({
+        view: "sessions",
+        session: { harness: "claude", id: "session-abc-123" },
+        sessions: { sort: "tokens", order: "desc", page: 1, pageSize: 10 },
+      }),
+      route({
         view: "models",
         filters: { ...DEFAULT_ROUTE.filters, range: "custom", start: 1000, end: 2000, project: "项目 中文", model: "gpt-5" },
       }),
@@ -114,5 +125,40 @@ describe("serializeDashboardRoute", () => {
     for (const item of routes) {
       expect(parseDashboardRoute(serializeDashboardRoute(item))).toEqual(item);
     }
+  });
+});
+
+describe("parseDashboardRoute 会话路由", () => {
+  it("sessions 视图解析独立排序/分页，详情经 sessionHarness+session 定位", () => {
+    const parsed = parseDashboardRoute(
+      "view=sessions&sort=cacheRate&order=asc&page=2&pageSize=50",
+    );
+    expect(parsed.sessions).toEqual({ sort: "cacheRate", order: "asc", page: 2, pageSize: 50 });
+    expect(parsed.session).toBeNull();
+    // sessions 视图的排序参数不进入日志状态。
+    expect(parsed.logs).toEqual(route().logs);
+
+    const detail = parseDashboardRoute(
+      "view=sessions&sessionHarness=claude&session=session-abc-123",
+    );
+    expect(detail.session).toEqual({ harness: "claude", id: "session-abc-123" });
+  });
+
+  it("非法会话参数回落默认", () => {
+    expect(parseDashboardRoute("view=sessions&sort=totalTokens&order=sideways&page=-1&pageSize=30").sessions)
+      .toEqual({ sort: "lastActive", order: "desc", page: 0, pageSize: 20 });
+    for (const search of [
+      "view=sessions&sessionHarness=nope&session=s1",
+      "view=sessions&sessionHarness=claude",
+      `view=sessions&sessionHarness=claude&session=${"x".repeat(301)}`,
+      "view=sessions&sessionHarness=claude&session=",
+    ]) {
+      expect(parseDashboardRoute(search).session).toBeNull();
+    }
+    // 非 sessions 视图不接收详情参数，日志照常解析。
+    const logs = parseDashboardRoute("view=logs&sort=totalTokens&order=asc&sessionHarness=claude&session=s1");
+    expect(logs.session).toBeNull();
+    expect(logs.logs.sort).toBe("totalTokens");
+    expect(logs.sessions).toEqual(route().sessions);
   });
 });

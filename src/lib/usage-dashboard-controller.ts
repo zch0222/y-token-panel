@@ -7,10 +7,13 @@ import {
   type HarnessId,
   type LogFilters,
   type RecordSortKey,
+  type SessionListQuery,
   type SortOrder,
   type UsageQueryFilters,
   type UsageRecordFilters,
   type UsageRecordsPage,
+  type UsageSessionDetail,
+  type UsageSessionsView,
   type UsageStatsView,
   type UsageSyncResult,
   type UsageView,
@@ -30,6 +33,10 @@ export interface UsageDashboardState {
   records: UsageQuerySection<UsageRecordsPage>;
   /** 统计面板聚合（/api/usage/stats）；仅在统计视图启用后拉取。 */
   stats: UsageQuerySection<UsageStatsView>;
+  /** 会话列表（/api/usage/sessions）；仅在会话视图启用后拉取。 */
+  sessions: UsageQuerySection<UsageSessionsView>;
+  /** 打开的会话详情（/api/usage/sessions/detail）。 */
+  session: UsageQuerySection<UsageSessionDetail>;
   /** 手动同步进行中。 */
   syncing: boolean;
   /** 自动 / 回前台触发的后台同步进行中。 */
@@ -57,6 +64,16 @@ export interface UsageDashboardDeps {
   ) => Promise<UsageRecordsPage>;
   /** 统计面板聚合查询（/api/usage/stats）；缺省时统计段保持空。 */
   fetchStats?: (filters: UsageQueryFilters) => Promise<UsageStatsView>;
+  /** 会话列表查询（/api/usage/sessions）；缺省时会话段保持空。 */
+  fetchSessions?: (
+    filters: UsageQueryFilters,
+    query: SessionListQuery,
+  ) => Promise<UsageSessionsView>;
+  /** 会话详情查询（/api/usage/sessions/detail）。 */
+  fetchSessionDetail?: (
+    harness: HarnessId,
+    sessionId: string,
+  ) => Promise<UsageSessionDetail>;
   /** 触发一次本地同步；返回小结果（revision 等），不携带全部记录。带 harness 时只同步该来源。 */
   syncUsage: (harness?: HarnessId) => Promise<UsageSyncResult>;
   pageSize?: number;
@@ -109,6 +126,8 @@ export class UsageDashboardController {
     view: { data: null, loading: true, updating: false, error: null },
     records: { data: null, loading: true, updating: false, error: null },
     stats: { data: null, loading: false, updating: false, error: null },
+    sessions: { data: null, loading: false, updating: false, error: null },
+    session: { data: null, loading: false, updating: false, error: null },
     syncing: false,
     refreshing: false,
     harnessSyncing: [],
@@ -125,8 +144,14 @@ export class UsageDashboardController {
   private viewGeneration = 0;
   private recordsGeneration = 0;
   private statsGeneration = 0;
+  private sessionsGeneration = 0;
+  private sessionGeneration = 0;
   /** 统计视图可见时才拉取 stats 段（setStatsEnabled）。 */
   private statsEnabled = false;
+  /** 会话列表的当前查询；null 表示未启用（保留已取数据，不再拉取）。 */
+  private sessionsQuery: SessionListQuery | null = null;
+  /** 当前打开的会话详情目标；null 表示列表态。 */
+  private sessionTarget: { harness: HarnessId; id: string } | null = null;
   /** 已见过的最高 revision；视图与同步结果共同推进。 */
   private seenRevision: number | null = null;
   private lastSyncData: UsageSyncResult | null = null;
@@ -236,6 +261,7 @@ export class UsageDashboardController {
     if (changed) this.fetchView();
     this.fetchRecords();
     if (changed) this.fetchStats();
+    if (changed) this.fetchSessions();
   };
 
   /** 统计视图开关；启用时立即拉取（数据保留，切走后后台重查停止）。 */
@@ -243,6 +269,39 @@ export class UsageDashboardController {
     if (enabled === this.statsEnabled) return;
     this.statsEnabled = enabled;
     if (enabled && this.active) this.fetchStats();
+  };
+
+  /** 会话列表查询；null 表示停用（保留数据），非空变化触发拉取。 */
+  setSessionsQuery = (query: SessionListQuery | null): void => {
+    const prev = this.sessionsQuery;
+    const unchanged =
+      query === null
+        ? prev === null
+        : prev !== null &&
+          prev.page === query.page &&
+          prev.pageSize === query.pageSize &&
+          prev.sort === query.sort &&
+          prev.order === query.order &&
+          prev.search === query.search;
+    if (unchanged) return;
+    this.sessionsQuery = query;
+    if (query !== null) this.fetchSessions();
+  };
+
+  /** 会话详情目标；切换到不同会话先清空旧数据再拉取，同一目标为 no-op。 */
+  setSessionDetail = (target: { harness: HarnessId; id: string } | null): void => {
+    const prev = this.sessionTarget;
+    const same =
+      (target === null && prev === null) ||
+      (target !== null && prev !== null && prev.harness === target.harness && prev.id === target.id);
+    if (same) return;
+    this.sessionTarget = target;
+    // 目标变化（包括关闭）都作废在途响应，避免旧会话的返回覆盖已关闭的详情。
+    this.sessionGeneration += 1;
+    this.patchState({
+      session: { data: null, loading: target !== null, updating: false, error: null },
+    });
+    if (target !== null) this.fetchSessionDetail();
   };
 
   setPage = (page: number): void => {
@@ -273,6 +332,8 @@ export class UsageDashboardController {
     this.fetchView();
     this.fetchRecords();
     this.fetchStats();
+    this.fetchSessions();
+    this.fetchSessionDetail();
   }
 
   private fetchView(): void {
@@ -355,6 +416,87 @@ export class UsageDashboardController {
     );
   }
 
+  /** 会话列表段拉取；仅在启用（sessionsQuery 非空）且提供依赖时发请求。 */
+  private fetchSessions(): void {
+    const fetchSessions = this.deps.fetchSessions;
+    const query = this.sessionsQuery;
+    if (fetchSessions === undefined || query === null) return;
+    const generation = ++this.sessionsGeneration;
+    const filters = this.filters;
+    const hasData = this.state.sessions.data !== null;
+    this.patchState({
+      sessions: {
+        data: this.state.sessions.data,
+        loading: !hasData,
+        updating: hasData,
+        error: null,
+      },
+    });
+
+    void fetchSessions(filters, query).then(
+      (sessions) => {
+        if (generation !== this.sessionsGeneration) return;
+        const stale = this.seenRevision !== null && sessions.revision < this.seenRevision;
+        if (!stale) this.seenRevision = sessions.revision;
+        this.patchState({
+          sessions: { data: sessions, loading: false, updating: false, error: null },
+        });
+        if (stale) this.fetchSessions();
+      },
+      (error) => {
+        if (generation !== this.sessionsGeneration) return;
+        this.patchState({
+          sessions: {
+            data: this.state.sessions.data,
+            loading: false,
+            updating: false,
+            error: queryError(error),
+          },
+        });
+      },
+    );
+  }
+
+  /** 会话详情段拉取；仅在目标打开且提供依赖时发请求。 */
+  private fetchSessionDetail(): void {
+    const fetchSessionDetail = this.deps.fetchSessionDetail;
+    const target = this.sessionTarget;
+    if (fetchSessionDetail === undefined || target === null) return;
+    const generation = ++this.sessionGeneration;
+    const hasData = this.state.session.data !== null;
+    this.patchState({
+      session: {
+        data: this.state.session.data,
+        loading: !hasData,
+        updating: hasData,
+        error: null,
+      },
+    });
+
+    void fetchSessionDetail(target.harness, target.id).then(
+      (detail) => {
+        if (generation !== this.sessionGeneration) return;
+        const stale = this.seenRevision !== null && detail.revision < this.seenRevision;
+        if (!stale) this.seenRevision = detail.revision;
+        this.patchState({
+          session: { data: detail, loading: false, updating: false, error: null },
+        });
+        if (stale) this.fetchSessionDetail();
+      },
+      (error) => {
+        if (generation !== this.sessionGeneration) return;
+        this.patchState({
+          session: {
+            data: this.state.session.data,
+            loading: false,
+            updating: false,
+            error: queryError(error),
+          },
+        });
+      },
+    );
+  }
+
   private fetchRecords(): void {
     const generation = ++this.recordsGeneration;
     const filters = { ...this.filters, ...this.logFilters };
@@ -421,7 +563,9 @@ export class UsageDashboardController {
     const hasQueryError =
       this.state.view.error !== null ||
       this.state.records.error !== null ||
-      this.state.stats.error !== null;
+      this.state.stats.error !== null ||
+      this.state.sessions.error !== null ||
+      this.state.session.error !== null;
     if (this.seenRevision === null) {
       // 首轮同步可能先于视图返回：只登记 revision，由在途视图带出数据，
       // 避免启动阶段重复查询；若视图查询已失败，借这次同步立即重试。

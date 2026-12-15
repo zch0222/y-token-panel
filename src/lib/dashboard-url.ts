@@ -5,8 +5,10 @@ import {
   RANGE_OPTIONS,
   type BillingFilter,
   type HarnessFilter,
+  type HarnessId,
   type RangeKey,
   type RecordSortKey,
+  type SessionSortKey,
   type SortOrder,
   type UsageQueryFilters,
 } from "@/lib/usage";
@@ -16,6 +18,7 @@ export type DashboardView =
   | "performance"
   | "tokens"
   | "models"
+  | "sessions"
   | "logs"
   | "pricing"
   | "balance"
@@ -36,6 +39,14 @@ export interface DashboardRoute {
     pageSize: number;
     status?: "success" | "error";
   };
+  sessions: {
+    sort: SessionSortKey;
+    order: SortOrder;
+    page: number;
+    pageSize: number;
+  };
+  /** 打开的会话详情；null 时显示会话列表。 */
+  session: { harness: HarnessId; id: string } | null;
 }
 
 export const DEFAULT_ROUTE: DashboardRoute = {
@@ -44,6 +55,8 @@ export const DEFAULT_ROUTE: DashboardRoute = {
   performanceDimension: "model",
   tokensTab: "provider",
   logs: { sort: "timestamp", order: "desc", page: 0, pageSize: 20 },
+  sessions: { sort: "lastActive", order: "desc", page: 0, pageSize: 20 },
+  session: null,
 };
 
 const RECORD_SORT_KEYS = new Set<RecordSortKey>([
@@ -63,11 +76,22 @@ const RECORD_SORT_KEYS = new Set<RecordSortKey>([
 ]);
 const PERFORMANCE_DIMENSIONS = new Set<PerformanceDimension>(["model", "provider", "harness"]);
 const TOKENS_TABS = new Set<TokensTab>(["provider", "harness", "project", "calendar"]);
+const SESSION_SORT_KEYS = new Set<SessionSortKey>([
+  "lastActive",
+  "startedAt",
+  "duration",
+  "requests",
+  "tokens",
+  "cacheRate",
+  "costUsd",
+  "speed",
+]);
 const VIEWS = new Set<DashboardView>([
   "overview",
   "performance",
   "tokens",
   "models",
+  "sessions",
   "logs",
   "pricing",
   "balance",
@@ -131,6 +155,8 @@ function copyRoute(route: DashboardRoute): DashboardRoute {
     performanceDimension: route.performanceDimension,
     tokensTab: route.tokensTab,
     logs: { ...route.logs },
+    sessions: { ...route.sessions },
+    session: route.session === null ? null : { ...route.session },
   };
 }
 
@@ -160,23 +186,45 @@ export function parseDashboardRoute(search: string): DashboardRoute {
   const query = search.includes("?") ? search.slice(search.indexOf("?") + 1) : search;
   const params = new URLSearchParams(query);
   const viewState = parseView(params);
-  const sort = params.get("sort") as RecordSortKey | null;
+  const sort = params.get("sort");
   const order = params.get("order") as SortOrder | null;
   const page = Number(params.get("page") ?? "0");
   const pageSize = Number(params.get("pageSize") ?? "20");
   const status = params.get("status");
-  return {
+  const isSessions = viewState.view === "sessions";
+  const route: DashboardRoute = {
     ...copyRoute(DEFAULT_ROUTE),
     ...viewState,
     filters: parseFilters(params),
     logs: {
-      sort: sort !== null && RECORD_SORT_KEYS.has(sort) ? sort : "timestamp",
-      order: order === "asc" || order === "desc" ? order : "desc",
-      page: Number.isSafeInteger(page) && page >= 0 ? page : 0,
-      pageSize: PAGE_SIZES.has(pageSize) ? pageSize : 20,
-      ...(status === "success" || status === "error" ? { status } : {}),
+      sort: !isSessions && sort !== null && RECORD_SORT_KEYS.has(sort as RecordSortKey) ? sort as RecordSortKey : "timestamp",
+      order: !isSessions && (order === "asc" || order === "desc") ? order : "desc",
+      page: !isSessions && Number.isSafeInteger(page) && page >= 0 ? page : 0,
+      pageSize: !isSessions && PAGE_SIZES.has(pageSize) ? pageSize : 20,
+      ...(!isSessions && (status === "success" || status === "error") ? { status } : {}),
     },
+    sessions: {
+      sort: isSessions && sort !== null && SESSION_SORT_KEYS.has(sort as SessionSortKey) ? sort as SessionSortKey : "lastActive",
+      order: isSessions && (order === "asc" || order === "desc") ? order : "desc",
+      page: isSessions && Number.isSafeInteger(page) && page >= 0 ? page : 0,
+      pageSize: isSessions && PAGE_SIZES.has(pageSize) ? pageSize : 20,
+    },
+    session: null as DashboardRoute["session"],
   };
+  if (isSessions) {
+    const sessionHarness = params.get("sessionHarness");
+    const sessionId = params.get("session");
+    if (
+      sessionHarness !== null &&
+      HARNESS_OPTIONS.some((option) => option.id === sessionHarness) &&
+      sessionId !== null &&
+      sessionId.length >= 1 &&
+      sessionId.length <= 300
+    ) {
+      route.session = { harness: sessionHarness as HarnessId, id: sessionId };
+    }
+  }
+  return route;
 }
 
 export function serializeDashboardRoute(route: DashboardRoute): string {
@@ -203,6 +251,16 @@ export function serializeDashboardRoute(route: DashboardRoute): string {
     if (route.logs.page > 0) params.set("page", String(route.logs.page));
     if (route.logs.pageSize !== 20) params.set("pageSize", String(route.logs.pageSize));
     if (route.logs.status !== undefined) params.set("status", route.logs.status);
+  }
+  if (route.view === "sessions") {
+    if (route.sessions.sort !== "lastActive") params.set("sort", route.sessions.sort);
+    if (route.sessions.order !== "desc") params.set("order", route.sessions.order);
+    if (route.sessions.page > 0) params.set("page", String(route.sessions.page));
+    if (route.sessions.pageSize !== 20) params.set("pageSize", String(route.sessions.pageSize));
+    if (route.session !== null) {
+      params.set("sessionHarness", route.session.harness);
+      params.set("session", route.session.id);
+    }
   }
   return `/?${params.toString()}`;
 }
