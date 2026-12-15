@@ -1,0 +1,97 @@
+import type { ModelPricingInfo } from "@/lib/model-pricing";
+import type {
+  HarnessId,
+  RecordSortKey,
+  SortOrder,
+  UsageQueryFilters,
+  UsageRecordFilters,
+  UsageRecordsPage,
+  UsageStatsView,
+  UsageSyncResult,
+  UsageView,
+} from "@/lib/usage";
+
+export function usageQuerySearch(filters: UsageRecordFilters, extra: Record<string, string> = {}): string {
+  return new URLSearchParams({
+    range: filters.range,
+    ...(filters.range === "custom" && filters.start !== undefined && filters.end !== undefined ? { start: String(filters.start), end: String(filters.end) } : {}),
+    harness: filters.harness,
+    project: filters.project,
+    provider: filters.provider,
+    model: filters.model,
+    billing: filters.billing,
+    ...(filters.status && { status: filters.status }),
+    ...(filters.search && { search: filters.search }),
+    ...extra,
+  }).toString();
+}
+
+export async function fetchUsageView(filters: UsageQueryFilters): Promise<UsageView> {
+  const response = await fetch(`/api/usage/query?${usageQuerySearch(filters)}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("读取用量统计失败");
+  return (await response.json()) as UsageView;
+}
+
+export async function fetchUsageRecordsPage(
+  filters: UsageRecordFilters,
+  page: number,
+  pageSize: number,
+  sort: RecordSortKey,
+  order: SortOrder,
+): Promise<UsageRecordsPage> {
+  const response = await fetch(`/api/usage/records?${usageQuerySearch(filters, { page: String(page), pageSize: String(pageSize), sort, order })}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("读取请求日志失败");
+  return (await response.json()) as UsageRecordsPage;
+}
+
+export async function fetchUsageStats(filters: UsageQueryFilters): Promise<UsageStatsView> {
+  const response = await fetch(`/api/usage/stats?${usageQuerySearch({ ...filters, range: "all", start: undefined, end: undefined })}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("读取用量日历失败");
+  return (await response.json()) as UsageStatsView;
+}
+
+export async function syncUsageResult(harness?: HarnessId): Promise<UsageSyncResult> {
+  const response = await fetch("/api/usage/sync", {
+    method: "POST",
+    cache: "no-store",
+    ...(harness === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify({ harness }) }),
+  });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { detail?: string; error?: string } | null;
+    throw new Error(payload?.detail ?? payload?.error ?? "同步用量数据失败");
+  }
+  return (await response.json()) as UsageSyncResult;
+}
+
+export async function downloadUsageCsv(
+  filters: UsageRecordFilters,
+  sort: RecordSortKey,
+  order: SortOrder,
+): Promise<void> {
+  const response = await fetch(`/api/usage/export?${usageQuerySearch(filters, { sort, order })}`);
+  if (!response.ok) throw new Error("导出失败");
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = response.headers.get("Content-Disposition")?.match(/filename="?([^";]+)"?/)?.[1] ?? `ai-harness-usage-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function fetchPricingCatalog(): Promise<ModelPricingInfo[]> {
+  const response = await fetch("/api/pricing", { cache: "no-store" });
+  if (!response.ok) throw new Error("读取模型价格失败");
+  const payload = (await response.json()) as { models?: ModelPricingInfo[] };
+  return payload.models ?? [];
+}
+
+export function warmModelsDevPricing(): void {
+  void fetch("/api/pricing/models-dev", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ force: false }),
+  }).catch(() => undefined);
+}

@@ -1,5 +1,5 @@
-import { collectFirstTokenMedians } from "@/lib/first-token";
-import { sumSpeedTotals } from "@/lib/speed";
+import { collectFirstTokenStats } from "@/lib/first-token";
+import { isSpeedEstimateEligible, sumSpeedTotals } from "@/lib/speed";
 
 export const HARNESS_OPTIONS = [
   { id: "codebuddy", label: "CodeBuddy", description: "CodeBuddy CLI 本地会话" },
@@ -218,6 +218,21 @@ export interface UsageView {
   facets: UsageFacets;
   /** 当前筛选命中的记录总数；用于日志 tab 计数与导出入口。 */
   filteredCount: number;
+  /** Harness × 供应商 × 模型交叉明细。 */
+  breakdown: BreakdownRow[];
+}
+
+export interface BreakdownRow {
+  harness: HarnessId;
+  provider: string;
+  model: string;
+  requests: number;
+  tokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  costUsd: number;
+  hasCost: boolean;
 }
 
 /** 请求日志分页页；页大小受服务端钳制。 */
@@ -324,10 +339,21 @@ export interface UsageSummary {
   speedOutputTokens: number;
   /** 速度分母：同批请求的估算耗时之和（毫秒）。汇总速度 = 分子 ÷ (分母 / 1000)。 */
   speedDurationMs: number;
+  /** 满足速度门槛的请求样本数。 */
+  speedSamples: number;
   /** 首 token 中位数（毫秒）：原生计时来源的成功请求；没有时为 null。 */
   firstTokenMedianMs: number | null;
   /** 估算首 token 中位数（毫秒）：Claude / Codex 按时间戳推出的请求；展示带 ≈。 */
   estFirstTokenMedianMs: number | null;
+  firstTokenP90Ms: number | null;
+  estFirstTokenP90Ms: number | null;
+  firstTokenSamples: number;
+  estFirstTokenSamples: number;
+  cacheCreationTokens: number;
+  inputCostUsd: number;
+  outputCostUsd: number;
+  cacheReadCostUsd: number;
+  cacheCreationCostUsd: number;
 }
 
 export interface GroupStat extends UsageSummary {
@@ -351,6 +377,10 @@ export interface TrendPoint {
   outputTokens?: number;
   cacheReadTokens: number;
   cacheableInputTokens: number;
+  speedOutputTokens: number;
+  speedDurationMs: number;
+  firstTokenMedianMs: number | null;
+  estFirstTokenMedianMs: number | null;
 }
 
 export const RANGE_OPTIONS: Array<{ value: RangeKey; label: string }> = [
@@ -506,7 +536,7 @@ export function summarizeRecords(records: UsageRecord[]): UsageSummary {
     return credits === undefined ? [] : [{ harness: option.id, label: option.label, credits }];
   });
   const speedTotals = sumSpeedTotals(records);
-  const firstToken = collectFirstTokenMedians(records);
+  const firstToken = collectFirstTokenStats(records);
   return {
     requests: records.length,
     credits: records.reduce((sum, record) => sum + record.credits, 0),
@@ -527,8 +557,18 @@ export function summarizeRecords(records: UsageRecord[]): UsageSummary {
     successRate: records.length > 0 ? successful / records.length : 0,
     speedOutputTokens: speedTotals.speedOutputTokens,
     speedDurationMs: speedTotals.speedDurationMs,
+    speedSamples: records.filter(isSpeedEstimateEligible).length,
     firstTokenMedianMs: firstToken.firstTokenMedianMs,
     estFirstTokenMedianMs: firstToken.estFirstTokenMedianMs,
+    firstTokenP90Ms: firstToken.firstTokenP90Ms,
+    estFirstTokenP90Ms: firstToken.estFirstTokenP90Ms,
+    firstTokenSamples: firstToken.firstTokenSamples,
+    estFirstTokenSamples: firstToken.estFirstTokenSamples,
+    cacheCreationTokens: records.reduce((sum, record) => sum + record.cacheCreationTokens, 0),
+    inputCostUsd: records.reduce((sum, record) => sum + (record.inputCostUsd ?? 0), 0),
+    outputCostUsd: records.reduce((sum, record) => sum + (record.outputCostUsd ?? 0), 0),
+    cacheReadCostUsd: records.reduce((sum, record) => sum + (record.cacheReadCostUsd ?? 0), 0),
+    cacheCreationCostUsd: records.reduce((sum, record) => sum + (record.cacheCreationCostUsd ?? 0), 0),
   };
 }
 
@@ -597,6 +637,10 @@ function emptyPoint(key: string, label: string, fullLabel: string): TrendPoint {
     outputTokens: 0,
     cacheReadTokens: 0,
     cacheableInputTokens: 0,
+    speedOutputTokens: 0,
+    speedDurationMs: 0,
+    firstTokenMedianMs: null,
+    estFirstTokenMedianMs: null,
   };
 }
 
@@ -718,6 +762,7 @@ export function buildTrend(
     custom,
   );
   const granularity = getTrendGranularity(range, custom?.start, custom?.end);
+  const firstTokenRecords = new Map<string, UsageRecord[]>();
 
   for (const record of records) {
     const key =
@@ -737,15 +782,74 @@ export function buildTrend(
     point.outputTokens = (point.outputTokens ?? 0) + record.outputTokens;
     point.cacheReadTokens += record.cacheReadTokens;
     point.cacheableInputTokens += getCacheableInputTokens(record);
+    if (isSpeedEstimateEligible(record)) {
+      point.speedOutputTokens += record.outputTokens;
+      point.speedDurationMs += record.estimatedDurationMs as number;
+    }
+    const bucketRecords = firstTokenRecords.get(key) ?? [];
+    bucketRecords.push(record);
+    firstTokenRecords.set(key, bucketRecords);
   }
 
-  return Array.from(points.values()).map((point) => ({
-    ...point,
-    cacheRate:
-      point.cacheableInputTokens > 0
-        ? point.cacheReadTokens / point.cacheableInputTokens
-        : 0,
-  }));
+  return Array.from(points.values()).map((point) => {
+    const firstToken = collectFirstTokenStats(firstTokenRecords.get(point.key) ?? []);
+    return {
+      ...point,
+      firstTokenMedianMs: firstToken.firstTokenMedianMs,
+      estFirstTokenMedianMs: firstToken.estFirstTokenMedianMs,
+      cacheRate:
+        point.cacheableInputTokens > 0
+          ? point.cacheReadTokens / point.cacheableInputTokens
+          : 0,
+    };
+  });
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** 交叉明细排序：Tokens 降序、请求数降序，再按维度键做码元升序。 */
+export function compareBreakdownRows(a: BreakdownRow, b: BreakdownRow): number {
+  return (
+    b.tokens - a.tokens ||
+    b.requests - a.requests ||
+    compareText(a.harness, b.harness) ||
+    compareText(a.provider, b.provider) ||
+    compareText(a.model, b.model)
+  );
+}
+
+/** Harness × 供应商 × 模型交叉明细（与服务端 SQL 口径一致）。 */
+export function breakdownRecords(records: UsageRecord[]): BreakdownRow[] {
+  const groups = new Map<string, BreakdownRow>();
+  for (const record of records) {
+    const key = JSON.stringify([record.harness, record.provider, record.model]);
+    let row = groups.get(key);
+    if (row === undefined) {
+      row = {
+        harness: record.harness,
+        provider: record.provider,
+        model: record.model,
+        requests: 0,
+        tokens: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        costUsd: 0,
+        hasCost: false,
+      };
+      groups.set(key, row);
+    }
+    row.requests += 1;
+    row.tokens += record.totalTokens;
+    row.inputTokens += record.inputTokens;
+    row.outputTokens += record.outputTokens;
+    row.cacheReadTokens += record.cacheReadTokens;
+    row.costUsd += record.totalCostUsd ?? 0;
+    row.hasCost ||= record.hasCost === true;
+  }
+  return Array.from(groups.values()).sort(compareBreakdownRows);
 }
 
 /** 从模型名推断供应商；兜底值由调用方给定（如 CodeBuddy / KCode）。 */

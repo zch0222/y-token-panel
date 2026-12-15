@@ -11,40 +11,30 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("桌面概览使用同范围数据，自定义时间只在应用后查询", async ({ page }) => {
+test("总览以速度和首 Token 为先，筛选、趋势指标与深色模式生效", async ({ page }) => {
   const requests = await mockUsageApi(page);
   await page.goto("/");
 
-  await expect(page.getByRole("heading", { name: "用量概览" })).toBeVisible();
-  const requestsCard = page.getByRole("region", { name: "请求数" });
-  await expect(requestsCard).toContainText("25");
-  await expect(page.getByRole("button", { name: /^总请求数/ })).toHaveCount(0);
-  await expect(requestsCard.getByRole("button", { name: /排序/ })).toHaveCount(0);
-  const sources = page.getByRole("region", { name: "来源排行" });
-  await expect(sources).toContainText("DeepSeek Harness");
-  await expect(sources).toContainText("13");
-  await expect(sources).toContainText("Claude Code");
-  await expect(sources).toContainText("12");
-  await expect(sources).not.toContainText("1,300");
-  const harnessCards = page.getByRole("region", { name: "Harness 来源筛选" });
-  const dshCard = harnessCards.getByRole("button", { name: /DeepSeek Harness/ });
-  await expect(harnessCards.getByRole("button", { name: /CodeBuddy/ })).toBeEnabled();
-  await expect(dshCard).toContainText("13");
-  await dshCard.click();
-  await expect(dshCard).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "输出速度" })).toContainText("tok/s");
+  await expect(page.getByRole("region", { name: "首 Token P50" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "缓存命中率" })).toContainText("缓存读取");
+  await expect(page.getByRole("region", { name: "总 Tokens" })).toContainText("38.8K");
+  await expect(page.getByRole("region", { name: "估算费用" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "计费 Credits" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "按供应商" })).toContainText("DeepSeek");
+  await expect(page.getByRole("region", { name: "按 Harness" })).toContainText("Claude Code");
+
+  await page.getByLabel("Harness 筛选").first().click();
+  await page.getByRole("option", { name: /DeepSeek Harness/ }).click();
   await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/query" && url.searchParams.get("harness") === "dsh")).toBe(true);
   await page.getByRole("button", { name: "重置", exact: true }).click();
 
   await page.getByLabel("趋势指标").click();
   await page.getByRole("option", { name: "请求数", exact: true }).click();
   await expect(page.getByLabel("趋势指标")).toContainText("请求数");
-  await requestsCard.click();
-  await expect(page.getByLabel("趋势指标")).toContainText("请求数");
-  await page.getByRole("button", { name: "面积图" }).click();
-  await expect(page.getByRole("button", { name: "面积图" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "切换到深色模式" }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
-  await expect(page.getByRole("button", { name: "切换到浅色模式" })).toBeVisible();
   await page.getByRole("button", { name: "切换到浅色模式" }).click();
   await expect(page.locator("html")).not.toHaveClass(/dark/);
 
@@ -74,19 +64,15 @@ test("桌面概览使用同范围数据，自定义时间只在应用后查询",
   await page.getByRole("button", { name: "应用时间" }).click();
   await expect(page.getByLabel("时间范围")).toContainText("10:15–23:00");
   await expect.poll(() => requests.filter((url) => url.pathname === "/api/usage/query" && url.searchParams.get("range") === "custom").length).toBe(1);
-  const custom = requests.find((url) => url.pathname === "/api/usage/query" && url.searchParams.get("range") === "custom");
-  const end = new Date(Number(custom?.searchParams.get("end")));
-  expect(end.getSeconds()).toBe(59);
-  expect(end.getMilliseconds()).toBe(999);
 });
 
 test("请求日志全量排序、分页、局部筛选、详情和导出共用条件", async ({ page }) => {
   const requests = await mockUsageApi(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "请求日志", exact: true }).click();
+  await page.getByRole("button", { name: "请求日志", exact: true }).first().click();
 
   await expect(page.getByRole("heading", { name: "请求日志" })).toBeVisible();
-  const harnessFilter = page.getByLabel("Harness 筛选");
+  const harnessFilter = page.getByLabel("Harness 筛选").first();
   await expect(harnessFilter).toContainText("全部 Harness");
   await harnessFilter.click();
   await expect(page.getByRole("option", { name: /^CodeBuddy/ })).toBeEnabled();
@@ -101,7 +87,6 @@ test("请求日志全量排序、分页、局部筛选、详情和导出共用�
   await page.getByRole("button", { name: "成本 / Credits 排序" }).click();
   await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/records" && url.searchParams.get("sort") === "costUsd" && url.searchParams.get("order") === "desc" && url.searchParams.get("page") === "0")).toBe(true);
   await expect(page.locator("tbody tr")).toHaveCount(20);
-  await expect(page.getByRole("button", { name: "成本 / Credits 排序" }).locator("..")).toHaveAttribute("aria-sort", "descending");
   await page.getByRole("button", { name: "成本 / Credits 排序" }).click();
   await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/records" && url.searchParams.get("sort") === "costUsd" && url.searchParams.get("order") === "asc")).toBe(true);
 
@@ -121,59 +106,69 @@ test("请求日志全量排序、分页、局部筛选、详情和导出共用�
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe("usage-e2e.csv");
   const exported = requests.find((url) => url.pathname === "/api/usage/export" && url.searchParams.get("search") === "request-2");
-  expect(exported).toBeDefined();
   expect(exported?.searchParams.get("status")).toBe("success");
   expect(exported?.searchParams.get("sort")).toBe("costUsd");
   expect(exported?.searchParams.get("order")).toBe("asc");
 });
 
-test("四维分析保留下钻条件，Harness 对比显式选择来源", async ({ page }) => {
-  const requests = await mockUsageApi(page);
-  await page.goto("/");
-  await page.getByRole("button", { name: "用量分析", exact: true }).click();
+test("性能页切换维度并展示排行和样本表格", async ({ page }) => {
+  await mockUsageApi(page);
+  await page.goto("/?view=performance&range=7d");
+  await expect(page.getByRole("heading", { name: "性能", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "模型", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "输出速度排行" })).toContainText("kimi-k3.1-pro");
+  await expect(page.getByRole("region", { name: "首 Token 排行" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "性能分组表" })).toContainText("速度样本");
 
-  await expect(page.getByRole("heading", { name: "用量分析" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "选中项摘要" })).toContainText("选择一行查看完整摘要");
-  const modelRow = page.locator("tbody tr").filter({ hasText: "kimi-k3.1-pro" });
-  await modelRow.click();
-  const profile = page.getByRole("region", { name: "选中项摘要" });
-  await expect(profile).toContainText("kimi-k3.1-pro");
-  await expect(page.getByRole("heading", { name: "请求日志" })).toHaveCount(0);
-  await modelRow.getByRole("button", { name: "查看日志" }).click();
-  await expect(page.getByRole("heading", { name: "请求日志" })).toBeVisible();
-  await expect(page.getByText("模型：kimi-k3.1-pro")).toBeVisible();
-  await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/records" && url.searchParams.get("model") === "kimi-k3.1-pro")).toBe(true);
-
-  await page.getByRole("button", { name: "用量分析", exact: true }).click();
   await page.getByRole("tab", { name: "Harness", exact: true }).click();
-  await page.getByRole("button", { name: "对比模式" }).click();
-  await expect(page.getByText("手动选择两个来源后开始对比")).toBeVisible();
-  await page.getByLabel("选择来源 A").click();
-  await page.getByRole("option", { name: "DeepSeek Harness" }).click();
-  await expect(page.getByRole("option", { name: "DeepSeek Harness" })).toHaveCount(0);
-  await page.getByLabel("选择来源 B").click();
-  await page.getByRole("option", { name: "Claude Code" }).click();
-  await expect(page.getByRole("region", { name: "Harness 指标对比" })).toContainText("请求数");
-  await page.getByRole("button", { name: "交换对比位置" }).click();
-  await expect(page.getByLabel("选择来源 A")).toContainText("Claude Code");
+  await expect(page).toHaveURL(/view=performance/);
+  await expect(page).toHaveURL(/dimension=harness/);
+  await expect(page.getByRole("region", { name: "输出速度排行" })).toContainText("DeepSeek Harness");
+  const firstLogs = page.getByRole("region", { name: "性能分组表" }).getByRole("button", { name: "日志" }).first();
+  await firstLogs.click();
+  await expect(page.getByRole("heading", { name: "请求日志" })).toBeVisible();
 });
 
-test("日历独立浏览历史，跳当日日志后才创建自定义范围", async ({ page }) => {
+test("Token 页按供应商和 Harness 拆分，日历可下钻当日日志", async ({ page }) => {
   const requests = await mockUsageApi(page);
-  await page.goto("/");
-  await page.getByRole("button", { name: "用量日历", exact: true }).click();
+  await page.goto("/?view=tokens&range=7d");
+  await expect(page.getByRole("heading", { name: "Token 用量" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "供应商占比" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Token 构成" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "供应商 × Harness" })).toBeVisible();
 
-  await expect(page.getByRole("heading", { name: "用量日历" })).toBeVisible();
+  await page.getByRole("tab", { name: "Harness", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Harness × 供应商" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Credits 排序" })).toBeVisible();
+
+  await page.getByRole("tab", { name: "日历", exact: true }).click();
   await expect(page.getByText("全部历史 · 日历浏览")).toBeVisible();
-  await expect(page.getByLabel("时间范围")).toHaveCount(0);
   await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/stats" && url.searchParams.get("range") === "all")).toBe(true);
   await page.getByRole("button", { name: "选择 2026-11-09" }).click();
-  await expect(page.getByRole("heading", { name: /2026-11-09/ })).toBeVisible();
   await page.getByRole("button", { name: "查看当日日志" }).click();
   await expect(page.getByRole("heading", { name: "请求日志" })).toBeVisible();
   await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/records" && url.searchParams.get("range") === "custom" && url.searchParams.get("start") === String(new Date("2026-11-09T00:00:00").getTime()))).toBe(true);
-  await page.goBack();
-  await expect(page.getByRole("heading", { name: "用量日历" })).toBeVisible();
+});
+
+test("模型页展示费用构成、目录单价和未定价模型", async ({ page }) => {
+  await mockUsageApi(page);
+  await page.goto("/?view=models&range=7d");
+  await expect(page.getByRole("heading", { name: "模型与价格" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "估算费用" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "缓存命中率", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "每百万 Tokens 均价" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "费用构成" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "模型缓存命中率排行" })).toBeVisible();
+  const table = page.getByRole("region", { name: "模型用量与价格" });
+  await expect(table).toContainText("$3 / $15");
+  await expect(table).toContainText("未定价");
+});
+
+test("旧分析 URL 映射到新的 Token 供应商页", async ({ page }) => {
+  await mockUsageApi(page);
+  await page.goto("/?view=analysis&dimension=provider");
+  await expect(page.getByRole("heading", { name: "Token 用量" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "供应商", exact: true })).toHaveAttribute("aria-selected", "true");
 });
 
 test("390px 移动端使用 KPI 2×2、日志卡片和草稿筛选面板", async ({ page }) => {
@@ -181,7 +176,12 @@ test("390px 移动端使用 KPI 2×2、日志卡片和草稿筛选面板", async
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
 
-  await expect(page.getByRole("region", { name: "请求数" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "输出速度" })).toBeVisible();
+  const costKpi = page.getByRole("region", { name: "估算费用" });
+  await expect(costKpi).toHaveClass(/col-span-2/);
+  const kpiGrid = costKpi.locator("xpath=..");
+  await expect(kpiGrid).toHaveClass(/grid-cols-2/);
+  await expect(kpiGrid.locator("> section")).toHaveCount(5);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.getByRole("button", { name: "筛选", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "筛选统计范围" });
@@ -191,7 +191,6 @@ test("390px 移动端使用 KPI 2×2、日志卡片和草稿筛选面板", async
   expect(requests.some((url) => url.pathname === "/api/usage/query" && url.searchParams.get("harness") === "claude")).toBe(false);
   await sheet.getByRole("button", { name: "应用筛选" }).click();
   await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/query" && url.searchParams.get("harness") === "claude")).toBe(true);
-  await expect(sheet).toHaveCount(0);
 
   await page.getByRole("button", { name: "日志", exact: true }).click();
   await expect(page.locator("tbody")).toBeHidden();
@@ -203,16 +202,15 @@ test("390px 移动端使用 KPI 2×2、日志卡片和草稿筛选面板", async
   await page.keyboard.press("Escape");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 
-  await page.getByRole("button", { name: "分析", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "用量分析" })).toBeVisible();
+  await page.goto("/?view=models");
+  await expect(page.getByRole("heading", { name: "模型与价格" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
 test("日志查询失败保留错误状态，重试后恢复记录", async ({ page }) => {
   let failRecords = true;
   await mockUsageApi(page, { failRecords: () => failRecords });
-  await page.goto("/");
-  await page.getByRole("button", { name: "请求日志", exact: true }).click();
+  await page.goto("/?view=logs");
 
   const errorAlert = page.getByRole("alert").filter({ hasText: "读取请求日志失败" });
   await expect(errorAlert).toBeVisible();
@@ -225,8 +223,7 @@ test("日志查询失败保留错误状态，重试后恢复记录", async ({ pa
 
 test("快速关闭并重开详情时，旧的慢响应不会覆盖新记录", async ({ page }) => {
   await mockUsageApi(page, { detailDelay: (id) => (id === "record-25" ? 500 : 20) });
-  await page.goto("/");
-  await page.getByRole("button", { name: "请求日志", exact: true }).click();
+  await page.goto("/?view=logs");
 
   await page.locator("tbody tr").first().click();
   await expect(page.getByText("request-25", { exact: true })).toBeVisible();

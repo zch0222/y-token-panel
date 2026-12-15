@@ -1,8 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   medianOfSorted,
+  percentileOfSorted,
   PRECISE_FIRST_TOKEN_HARNESSES,
-  type FirstTokenMedians,
+  type FirstTokenStats,
 } from "@/lib/first-token";
 import {
   SPEED_ESTIMATE_MIN_DURATION_MS,
@@ -10,6 +11,7 @@ import {
 } from "@/lib/speed";
 import {
   BILLING_OPTIONS,
+  compareBreakdownRows,
   createTrendPoints,
   getTrendGranularity,
   HARNESS_OPTIONS,
@@ -22,6 +24,7 @@ import {
   type HarnessFilter,
   type HarnessId,
   type TrendPoint,
+  type BreakdownRow,
   type UsageBucketStat,
   type UsageDayModelStat,
   type UsageMonthModelStat,
@@ -63,6 +66,12 @@ interface SummaryRow {
   successful: number;
   speed_output_tokens: number;
   speed_duration_ms: number;
+  speed_samples: number;
+  cache_creation_tokens: number;
+  input_cost_usd: number;
+  output_cost_usd: number;
+  cache_read_cost_usd: number;
+  cache_creation_cost_usd: number;
 }
 
 interface TrendRow {
@@ -76,6 +85,8 @@ interface TrendRow {
   output_tokens: number;
   cache_read_tokens: number;
   cacheable_input_tokens: number;
+  speed_output_tokens: number;
+  speed_duration_ms: number;
 }
 
 export interface RecordRow {
@@ -231,7 +242,16 @@ const SUMMARY_SQL = `
   COALESCE(SUM(CASE WHEN estimated_duration_ms IS NOT NULL
     AND estimated_duration_ms >= ${SPEED_ESTIMATE_MIN_DURATION_MS}
     AND output_tokens >= ${SPEED_ESTIMATE_MIN_OUTPUT_TOKENS}
-    THEN estimated_duration_ms ELSE 0 END), 0) AS speed_duration_ms
+    THEN estimated_duration_ms ELSE 0 END), 0) AS speed_duration_ms,
+  COALESCE(SUM(CASE WHEN estimated_duration_ms IS NOT NULL
+    AND estimated_duration_ms >= ${SPEED_ESTIMATE_MIN_DURATION_MS}
+    AND output_tokens >= ${SPEED_ESTIMATE_MIN_OUTPUT_TOKENS}
+    THEN 1 ELSE 0 END), 0) AS speed_samples,
+  COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
+  COALESCE(SUM(input_cost_usd), 0) AS input_cost_usd,
+  COALESCE(SUM(output_cost_usd), 0) AS output_cost_usd,
+  COALESCE(SUM(cache_read_cost_usd), 0) AS cache_read_cost_usd,
+  COALESCE(SUM(cache_creation_cost_usd), 0) AS cache_creation_cost_usd
 `;
 
 const EMPTY_SUMMARY = summarizeRecords([]);
@@ -245,17 +265,17 @@ const GROUP_DIMENSIONS: Record<GroupDimension, string> = {
 
 const GROUP_DIMENSION_KEYS = Object.keys(GROUP_DIMENSIONS) as GroupDimension[];
 
-interface MedianBuckets {
+interface FirstTokenBuckets {
   precise: number[];
   estimated: number[];
 }
 
-function emptyMedianBuckets(): MedianBuckets {
+function emptyFirstTokenBuckets(): FirstTokenBuckets {
   return { precise: [], estimated: [] };
 }
 
-function pushMedian(
-  bucket: MedianBuckets,
+function pushFirstToken(
+  bucket: FirstTokenBuckets,
   harness: HarnessId,
   value: number,
 ): void {
@@ -264,36 +284,41 @@ function pushMedian(
   );
 }
 
-function mediansOf(bucket: MedianBuckets): FirstTokenMedians {
+function statsOf(bucket: FirstTokenBuckets): FirstTokenStats {
   return {
     firstTokenMedianMs: medianOfSorted(bucket.precise),
     estFirstTokenMedianMs: medianOfSorted(bucket.estimated),
+    firstTokenP90Ms: percentileOfSorted(bucket.precise, 0.9),
+    estFirstTokenP90Ms: percentileOfSorted(bucket.estimated, 0.9),
+    firstTokenSamples: bucket.precise.length,
+    estFirstTokenSamples: bucket.estimated.length,
   };
 }
 
-const EMPTY_FIRST_TOKEN: FirstTokenMedians = {
-  firstTokenMedianMs: null,
-  estFirstTokenMedianMs: null,
-};
+const EMPTY_FIRST_TOKEN: FirstTokenStats = statsOf(emptyFirstTokenBuckets());
 
 interface FirstTokenScan {
-  overall: FirstTokenMedians;
-  byDimension: Record<GroupDimension, Map<string, FirstTokenMedians>>;
+  overall: FirstTokenStats;
+  byDimension: Record<GroupDimension, Map<string, FirstTokenStats>>;
+  byBucket: Map<string, FirstTokenStats>;
 }
 
 /**
- * 单趟扫描首 token 双口径中位数：一次 SQL 按 first_token_ms 升序取出，同时
- * 写入 overall 与 harness/provider/model/project 四个维度桶。SQL 已排序，所有
- * 桶天然升序，直接用 medianOfSorted 计算，消除原 5 次全表查询与全部 sort。
+ * 单趟扫描首 token 双口径统计（P50 / P90 / 样本数）：一次 SQL 按 first_token_ms
+ * 升序取出，同时写入 overall、harness/provider/model/project 四个维度桶与趋势
+ * 时间桶。SQL 已排序，所有桶天然升序，直接用 medianOfSorted / percentileOfSorted
+ * 计算，避免多次全表查询与排序。
  */
-function queryAllFirstTokenMedians(
+function queryAllFirstTokenStats(
   db: DatabaseSync,
   where: string,
   params: Array<string | number>,
+  bucketFormat: string,
 ): FirstTokenScan {
   const rows = db
     .prepare(
-      `SELECT harness, provider, model, project, first_token_ms
+      `SELECT harness, provider, model, project, first_token_ms,
+              strftime('${bucketFormat}', timestamp_ms / 1000, 'unixepoch', 'localtime') AS trend_bucket
        FROM usage_records
        WHERE ${where} AND first_token_ms IS NOT NULL AND status = 'success'
        ORDER BY first_token_ms`,
@@ -304,54 +329,57 @@ function queryAllFirstTokenMedians(
     model: string;
     project: string;
     first_token_ms: number;
+    trend_bucket: string;
   }>;
 
-  const overall = emptyMedianBuckets();
+  const overall = emptyFirstTokenBuckets();
   const dimensionBuckets = {
-    harness: new Map<string, MedianBuckets>(),
-    provider: new Map<string, MedianBuckets>(),
-    model: new Map<string, MedianBuckets>(),
-    project: new Map<string, MedianBuckets>(),
-  } satisfies Record<GroupDimension, Map<string, MedianBuckets>>;
+    harness: new Map<string, FirstTokenBuckets>(),
+    provider: new Map<string, FirstTokenBuckets>(),
+    model: new Map<string, FirstTokenBuckets>(),
+    project: new Map<string, FirstTokenBuckets>(),
+  } satisfies Record<GroupDimension, Map<string, FirstTokenBuckets>>;
+  const trendBuckets = new Map<string, FirstTokenBuckets>();
 
   for (const row of rows) {
-    pushMedian(overall, row.harness, row.first_token_ms);
+    pushFirstToken(overall, row.harness, row.first_token_ms);
+    let trendBucket = trendBuckets.get(row.trend_bucket);
+    if (trendBucket === undefined) {
+      trendBucket = emptyFirstTokenBuckets();
+      trendBuckets.set(row.trend_bucket, trendBucket);
+    }
+    pushFirstToken(trendBucket, row.harness, row.first_token_ms);
     for (const dimension of GROUP_DIMENSION_KEYS) {
       const key = row[GROUP_DIMENSIONS[dimension] as "harness" | "provider" | "model" | "project"];
       let bucket = dimensionBuckets[dimension].get(key);
       if (bucket === undefined) {
-        bucket = emptyMedianBuckets();
+        bucket = emptyFirstTokenBuckets();
         dimensionBuckets[dimension].set(key, bucket);
       }
-      pushMedian(bucket, row.harness, row.first_token_ms);
+      pushFirstToken(bucket, row.harness, row.first_token_ms);
     }
   }
 
+  const convert = (source: Map<string, FirstTokenBuckets>) =>
+    new Map(Array.from(source, ([key, bucket]) => [key, statsOf(bucket)]));
   return {
-    overall: mediansOf(overall),
+    overall: statsOf(overall),
     byDimension: {
-      harness: new Map(
-        Array.from(dimensionBuckets.harness, ([key, bucket]) => [key, mediansOf(bucket)]),
-      ),
-      provider: new Map(
-        Array.from(dimensionBuckets.provider, ([key, bucket]) => [key, mediansOf(bucket)]),
-      ),
-      model: new Map(
-        Array.from(dimensionBuckets.model, ([key, bucket]) => [key, mediansOf(bucket)]),
-      ),
-      project: new Map(
-        Array.from(dimensionBuckets.project, ([key, bucket]) => [key, mediansOf(bucket)]),
-      ),
+      harness: convert(dimensionBuckets.harness),
+      provider: convert(dimensionBuckets.provider),
+      model: convert(dimensionBuckets.model),
+      project: convert(dimensionBuckets.project),
     },
+    byBucket: convert(trendBuckets),
   };
 }
 
-/** 单桶首 token 中位数（todaySummary 无法复用主 summary 时使用）。 */
-function querySingleFirstTokenMedians(
+/** 单桶首 token 统计（todaySummary 无法复用主 summary 时使用）。 */
+function querySingleFirstTokenStats(
   db: DatabaseSync,
   where: string,
   params: Array<string | number>,
-): FirstTokenMedians {
+): FirstTokenStats {
   const rows = db
     .prepare(
       `SELECT harness, first_token_ms
@@ -360,15 +388,15 @@ function querySingleFirstTokenMedians(
        ORDER BY first_token_ms`,
     )
     .all(...params) as unknown as Array<{ harness: HarnessId; first_token_ms: number }>;
-  const buckets = emptyMedianBuckets();
-  for (const row of rows) pushMedian(buckets, row.harness, row.first_token_ms);
-  return mediansOf(buckets);
+  const buckets = emptyFirstTokenBuckets();
+  for (const row of rows) pushFirstToken(buckets, row.harness, row.first_token_ms);
+  return statsOf(buckets);
 }
 
 function summaryFromRow(
   row: SummaryRow,
   creditsByHarness: UsageSummary["creditsByHarness"],
-  firstToken: FirstTokenMedians = EMPTY_FIRST_TOKEN,
+  firstToken: FirstTokenStats = EMPTY_FIRST_TOKEN,
 ): UsageSummary {
   return {
     requests: row.requests,
@@ -390,8 +418,18 @@ function summaryFromRow(
     successRate: row.requests > 0 ? row.successful / row.requests : 0,
     speedOutputTokens: row.speed_output_tokens,
     speedDurationMs: row.speed_duration_ms,
+    speedSamples: row.speed_samples,
     firstTokenMedianMs: firstToken.firstTokenMedianMs,
     estFirstTokenMedianMs: firstToken.estFirstTokenMedianMs,
+    firstTokenP90Ms: firstToken.firstTokenP90Ms,
+    estFirstTokenP90Ms: firstToken.estFirstTokenP90Ms,
+    firstTokenSamples: firstToken.firstTokenSamples,
+    estFirstTokenSamples: firstToken.estFirstTokenSamples,
+    cacheCreationTokens: row.cache_creation_tokens,
+    inputCostUsd: row.input_cost_usd,
+    outputCostUsd: row.output_cost_usd,
+    cacheReadCostUsd: row.cache_read_cost_usd,
+    cacheCreationCostUsd: row.cache_creation_cost_usd,
   };
 }
 
@@ -439,6 +477,12 @@ function emptySummaryRow(): SummaryRow {
     successful: 0,
     speed_output_tokens: 0,
     speed_duration_ms: 0,
+    speed_samples: 0,
+    cache_creation_tokens: 0,
+    input_cost_usd: 0,
+    output_cost_usd: 0,
+    cache_read_cost_usd: 0,
+    cache_creation_cost_usd: 0,
   };
 }
 
@@ -459,6 +503,12 @@ function addSummaryRow(target: SummaryRow, row: SummaryRow): void {
   target.successful += row.successful;
   target.speed_output_tokens += row.speed_output_tokens;
   target.speed_duration_ms += row.speed_duration_ms;
+  target.speed_samples += row.speed_samples;
+  target.cache_creation_tokens += row.cache_creation_tokens;
+  target.input_cost_usd += row.input_cost_usd;
+  target.output_cost_usd += row.output_cost_usd;
+  target.cache_read_cost_usd += row.cache_read_cost_usd;
+  target.cache_creation_cost_usd += row.cache_creation_cost_usd;
 }
 
 function queryHarnessAggregates(
@@ -493,7 +543,7 @@ function queryDimensionAggregates(
 /** 由 ≤13 条 harness 聚合行内存 rollup 出整体 summary（替代一条全表 SQL）。 */
 function summaryFromHarnessRows(
   rows: HarnessAggregateRow[],
-  firstToken: FirstTokenMedians,
+  firstToken: FirstTokenStats,
 ): UsageSummary {
   const totals = emptySummaryRow();
   const creditTotals = new Map<HarnessId, number>();
@@ -517,14 +567,14 @@ function querySummarySingle(
 ): UsageSummary {
   return summaryFromHarnessRows(
     queryHarnessAggregates(db, where, params),
-    querySingleFirstTokenMedians(db, where, params),
+    querySingleFirstTokenStats(db, where, params),
   );
 }
 
 /** provider/model/project 维度：SQL 已按 (group_key, harness) 分组，内存合并。 */
 function mergeDimensionRows(
   rows: DimensionAggregateRow[],
-  firstTokenByKey: Map<string, FirstTokenMedians>,
+  firstTokenByKey: Map<string, FirstTokenStats>,
 ): GroupStat[] {
   const merged = new Map<
     string,
@@ -597,14 +647,18 @@ function queryGroupsAndSummary(
 }
 
 /** 与 buildTrend 相同的空桶 + 本地时区分桶；聚合值来自 SQL GROUP BY。 */
+function trendBucketFormat(filters: UsageQueryFilters): string {
+  const granularity = getTrendGranularity(filters.range, filters.start, filters.end);
+  return granularity === "minute" ? "%Y-%m-%d %H:%M" : granularity === "hour" ? "%Y-%m-%d %H" : "%Y-%m-%d";
+}
+
 function queryTrend(
   db: DatabaseSync,
   filters: UsageQueryFilters,
   now: Date,
+  firstTokenByBucket: Map<string, FirstTokenStats>,
 ): TrendPoint[] {
-  const granularity = getTrendGranularity(filters.range, filters.start, filters.end);
-  const bucketFormat =
-    granularity === "minute" ? "%Y-%m-%d %H:%M" : granularity === "hour" ? "%Y-%m-%d %H" : "%Y-%m-%d";
+  const bucketFormat = trendBucketFormat(filters);
   const { where, params } = filterSql(filters, now);
   const rows = db
     .prepare(
@@ -618,7 +672,15 @@ function queryTrend(
         COALESCE(SUM(output_tokens), 0) AS output_tokens,
         COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
         COALESCE(SUM(CASE WHEN input_token_semantics = 'total'
-          THEN input_tokens ELSE input_tokens + cache_read_tokens + cache_creation_tokens END), 0) AS cacheable_input_tokens
+          THEN input_tokens ELSE input_tokens + cache_read_tokens + cache_creation_tokens END), 0) AS cacheable_input_tokens,
+        COALESCE(SUM(CASE WHEN estimated_duration_ms IS NOT NULL
+          AND estimated_duration_ms >= ${SPEED_ESTIMATE_MIN_DURATION_MS}
+          AND output_tokens >= ${SPEED_ESTIMATE_MIN_OUTPUT_TOKENS}
+          THEN output_tokens ELSE 0 END), 0) AS speed_output_tokens,
+        COALESCE(SUM(CASE WHEN estimated_duration_ms IS NOT NULL
+          AND estimated_duration_ms >= ${SPEED_ESTIMATE_MIN_DURATION_MS}
+          AND output_tokens >= ${SPEED_ESTIMATE_MIN_OUTPUT_TOKENS}
+          THEN estimated_duration_ms ELSE 0 END), 0) AS speed_duration_ms
       FROM usage_records WHERE ${where}
       GROUP BY bucket`,
     )
@@ -639,14 +701,66 @@ function queryTrend(
     point.outputTokens = (point.outputTokens ?? 0) + row.output_tokens;
     point.cacheReadTokens += row.cache_read_tokens;
     point.cacheableInputTokens += row.cacheable_input_tokens;
+    point.speedOutputTokens += row.speed_output_tokens;
+    point.speedDurationMs += row.speed_duration_ms;
   }
   return Array.from(points.values()).map((point) => ({
     ...point,
+    firstTokenMedianMs: firstTokenByBucket.get(point.key)?.firstTokenMedianMs ?? null,
+    estFirstTokenMedianMs: firstTokenByBucket.get(point.key)?.estFirstTokenMedianMs ?? null,
     cacheRate:
       point.cacheableInputTokens > 0
         ? point.cacheReadTokens / point.cacheableInputTokens
         : 0,
   }));
+}
+
+interface BreakdownSqlRow {
+  harness: HarnessId;
+  provider: string;
+  model: string;
+  requests: number;
+  tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cost_usd: number;
+  has_cost: number;
+}
+
+function queryBreakdown(
+  db: DatabaseSync,
+  where: string,
+  params: Array<string | number>,
+): BreakdownRow[] {
+  const rows = db
+    .prepare(
+      `SELECT harness, provider, model,
+        COUNT(*) AS requests,
+        COALESCE(SUM(total_tokens), 0) AS tokens,
+        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(output_tokens), 0) AS output_tokens,
+        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+        COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
+        COALESCE(MAX(CASE WHEN total_cost_usd IS NULL THEN 0 ELSE 1 END), 0) AS has_cost
+       FROM usage_records WHERE ${where}
+       GROUP BY harness, provider, model`,
+    )
+    .all(...params) as unknown as BreakdownSqlRow[];
+  return rows
+    .map((row) => ({
+      harness: row.harness,
+      provider: row.provider,
+      model: row.model,
+      requests: row.requests,
+      tokens: row.tokens,
+      inputTokens: row.input_tokens,
+      outputTokens: row.output_tokens,
+      cacheReadTokens: row.cache_read_tokens,
+      costUsd: row.cost_usd,
+      hasCost: row.has_cost === 1,
+    }))
+    .sort(compareBreakdownRows);
 }
 
 function facetValues(
@@ -726,12 +840,14 @@ export function buildUsageView(
       groups: { harness: [], provider: [], model: [], project: [] },
       facets: { harnesses: [], projects: [], providers: [], models: [] },
       filteredCount: 0,
+      breakdown: [],
     };
   }
 
   const { where, params } = filterSql(filters, now);
-  // 单趟首字中位数 + 4 条 GROUP BY 同时产出 groups 与 summary。
-  const firstToken = queryAllFirstTokenMedians(db, where, params);
+  const bucketFormat = trendBucketFormat(filters);
+  // 单趟首字扫描同时产出 overall、四维分组与趋势桶统计；4 条 GROUP BY 产出 groups 与 summary。
+  const firstToken = queryAllFirstTokenStats(db, where, params, bucketFormat);
   const { groups, summary } = queryGroupsAndSummary(db, where, params, firstToken);
   // 侧栏今日消耗只按 Harness 过滤（range=today），与改造前前端口径一致。
   const todayFilters: UsageQueryFilters = { ...filters, range: "today" };
@@ -757,12 +873,13 @@ export function buildUsageView(
     skippedFiles,
     summary,
     todaySummary: reuseToday ? summary : querySummarySingle(db, todaySql.where, todaySql.params),
-    trend: queryTrend(db, filters, now),
+    trend: queryTrend(db, filters, now, firstToken.byBucket),
     groups,
     facets: context.resolveFacets
       ? context.resolveFacets(filters)
       : queryFacets(db, filters),
     filteredCount: summary.requests,
+    breakdown: queryBreakdown(db, where, params),
   };
 }
 

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PRECISE_FIRST_TOKEN_HARNESSES } from "@/lib/first-token";
 import {
+  breakdownRecords,
   buildTrend,
   filterUsageRecords,
   groupRecords,
@@ -221,6 +222,7 @@ function expectCloseSummary(
   expect(actual.credits).toBeCloseTo(expected.credits, 8);
   expect(actual.speedOutputTokens).toBe(expected.speedOutputTokens);
   expect(actual.speedDurationMs).toBeCloseTo(expected.speedDurationMs, 6);
+  expect(actual.speedSamples).toBe(expected.speedSamples);
   expect(actual.cacheRate).toBeCloseTo(expected.cacheRate, 12);
   expect(actual.successRate).toBeCloseTo(expected.successRate, 12);
   expect(actual.creditsByHarness.map((item) => item.harness)).toEqual(
@@ -237,6 +239,15 @@ function expectCloseSummary(
   expect(actual.unpricedRequests).toBe(expected.unpricedRequests);
   expect(actual.firstTokenMedianMs).toBe(expected.firstTokenMedianMs);
   expect(actual.estFirstTokenMedianMs).toBe(expected.estFirstTokenMedianMs);
+  expect(actual.firstTokenP90Ms).toBe(expected.firstTokenP90Ms);
+  expect(actual.estFirstTokenP90Ms).toBe(expected.estFirstTokenP90Ms);
+  expect(actual.firstTokenSamples).toBe(expected.firstTokenSamples);
+  expect(actual.estFirstTokenSamples).toBe(expected.estFirstTokenSamples);
+  expect(actual.cacheCreationTokens).toBe(expected.cacheCreationTokens);
+  expect(actual.inputCostUsd).toBeCloseTo(expected.inputCostUsd, 8);
+  expect(actual.outputCostUsd).toBeCloseTo(expected.outputCostUsd, 8);
+  expect(actual.cacheReadCostUsd).toBeCloseTo(expected.cacheReadCostUsd, 8);
+  expect(actual.cacheCreationCostUsd).toBeCloseTo(expected.cacheCreationCostUsd, 8);
 }
 
 const FILTER_CASES: UsageQueryFilters[] = [
@@ -358,6 +369,10 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
         expect(view.trend[index].cacheReadTokens).toBe(expectedTrend[index].cacheReadTokens);
         expect(view.trend[index].cacheableInputTokens).toBe(expectedTrend[index].cacheableInputTokens);
         expect(view.trend[index].cacheRate).toBeCloseTo(expectedTrend[index].cacheRate, 12);
+        expect(view.trend[index].speedOutputTokens).toBe(expectedTrend[index].speedOutputTokens);
+        expect(view.trend[index].speedDurationMs).toBeCloseTo(expectedTrend[index].speedDurationMs, 6);
+        expect(view.trend[index].firstTokenMedianMs).toBe(expectedTrend[index].firstTokenMedianMs);
+        expect(view.trend[index].estFirstTokenMedianMs).toBe(expectedTrend[index].estFirstTokenMedianMs);
       }
 
       for (const dimension of ["harness", "provider", "model", "project"] as GroupDimension[]) {
@@ -370,6 +385,20 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
           expect(actualGroups[index].lastUsed).toBe(expectedGroups[index].lastUsed);
           expectCloseSummary(actualGroups[index], expectedGroups[index]);
         }
+      }
+
+      const expectedBreakdown = breakdownRecords(expectedRecords);
+      expect(view.breakdown.map((row) => [row.harness, row.provider, row.model])).toEqual(
+        expectedBreakdown.map((row) => [row.harness, row.provider, row.model]),
+      );
+      for (let index = 0; index < expectedBreakdown.length; index += 1) {
+        expect(view.breakdown[index].requests).toBe(expectedBreakdown[index].requests);
+        expect(view.breakdown[index].tokens).toBe(expectedBreakdown[index].tokens);
+        expect(view.breakdown[index].inputTokens).toBe(expectedBreakdown[index].inputTokens);
+        expect(view.breakdown[index].outputTokens).toBe(expectedBreakdown[index].outputTokens);
+        expect(view.breakdown[index].cacheReadTokens).toBe(expectedBreakdown[index].cacheReadTokens);
+        expect(view.breakdown[index].costUsd).toBeCloseTo(expectedBreakdown[index].costUsd, 8);
+        expect(view.breakdown[index].hasCost).toBe(expectedBreakdown[index].hasCost);
       }
 
       // 每个 facet 应用时间、计费和其他维度，只排除自身维度。
@@ -401,6 +430,19 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
       }
     },
   );
+
+  it("首字趋势、P90 与速度样本在筛选用例中不是恒空", () => {
+    const store = openStore();
+    const records = [...generateRecords(400, 20261108), ...todayFirstTokenRecords()];
+    commitRecords(store, records);
+    const now = new Date(2026, 10, 8, 15, 30, 0);
+    const views = FILTER_CASES.map((filters) => store.queryView(filters, now));
+    expect(views.some((view) => view.trend.some((point) => point.firstTokenMedianMs !== null))).toBe(true);
+    expect(views.some((view) => view.trend.some((point) => point.estFirstTokenMedianMs !== null))).toBe(true);
+    expect(views.some((view) => view.summary.speedSamples > 0)).toBe(true);
+    expect(views.some((view) => view.summary.firstTokenP90Ms !== null)).toBe(true);
+    expect(views.some((view) => view.summary.estFirstTokenP90Ms !== null)).toBe(true);
+  });
 
   it("跨午夜后同一筛选以新 now 计算得到纠正后的“今天”口径", () => {
     const store = openStore();
@@ -653,6 +695,7 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
     const view = store.queryView(filters);
     expect(view.snapshotAvailable).toBe(false);
     expect(view.summary.requests).toBe(0);
+    expect(view.breakdown).toEqual([]);
     expect(view.syncedAt).toBe(0);
     expect(store.queryRecordsPage(filters, 0, 10)).toMatchObject({
       total: 0,

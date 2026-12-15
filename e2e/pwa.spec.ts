@@ -39,7 +39,7 @@ test("提供完整的应用清单、安装图标与 Service Worker 响应头", a
 test("Chromium 原生安装提示完成后切换为已安装状态", async ({ page }) => {
   await mockUsageApi(page);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "用量概览" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
 
   // 先完成一次可交互操作，确保客户端 Effect 已订阅安装事件。
   await page.getByRole("button", { name: "安装应用" }).click();

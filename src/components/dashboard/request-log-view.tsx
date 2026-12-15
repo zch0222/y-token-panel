@@ -9,9 +9,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HarnessIcon } from "./harness-brand-icon";
 import { SortableTableHead } from "./sortable-table-head";
-import { EmptyRow, RequestPagination, requestFirstTokenCell, useRequestDetail, type LogPageProps } from "./usage-tables";
+import { EmptyRow, RequestPagination, useRequestDetail, type LogPageProps } from "./usage-tables";
 import { formatUsdCost } from "@/lib/model-pricing";
-import { formatEstimatedTokensPerSecond } from "@/lib/speed";
+import { requestFirstTokenText, requestSpeedText } from "@/lib/usage-metrics";
 import { formatCompact, formatCredits, formatTime, getHarnessLabel, type LogFilters, type RecordSortKey, type SortOrder, type TrendPoint, type UsageRecord, type UsageSummary } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 
@@ -171,15 +171,14 @@ export function RequestLogView({
           </TableHeader>
           <TableBody className={recordsLoading && records ? "opacity-60" : undefined}>
             {!records ? <EmptyRow colSpan={columnCount} title={recordsLoading ? "正在加载请求日志…" : "请求日志加载失败"} description={recordsLoading ? "请稍候" : "请点击上方“重试”"} /> : records.records.length === 0 ? <EmptyRow colSpan={columnCount} title="没有符合这些条件的请求" description="可清除搜索或状态条件，或重置全局筛选" /> : records.records.map((record) => {
-              const speed = formatEstimatedTokensPerSecond(record);
               return (
                 <TableRow key={`${record.harness}:${record.id}`} tabIndex={0} aria-label={`查看 ${record.model} 请求详情`} aria-selected={selectedKey === `${record.harness}:${record.id}`} onClick={() => selectRecord(record)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectRecord(record); } }} className={cn("cursor-pointer border-border/70 hover:bg-muted/40 focus-visible:bg-accent/60 focus-visible:outline-none", density === "standard" ? "h-14" : "h-11", selectedKey === `${record.harness}:${record.id}` && "bg-accent/60 shadow-[inset_2px_0_0_var(--primary)]")}>
                   <TableCell className="pl-5 font-mono text-xs"><div>{clock.format(record.timestamp)}</div><div className="mt-0.5 text-[10px] text-muted-foreground">{formatTime(record.timestamp).slice(0, 5)}</div></TableCell>
                   <TableCell><div className="flex min-w-0 items-center gap-2"><HarnessIcon id={record.harness} size={32} /><div className="min-w-0"><div className="truncate text-xs font-medium" title={record.model}>{record.model}</div><div className="mt-0.5 truncate text-[10px] text-muted-foreground">{getHarnessLabel(record.harness)}<span className="xl:hidden"> · {record.project}</span></div></div></div></TableCell>
                   <TableCell className="hidden truncate text-xs xl:table-cell" title={record.project}>{record.project}</TableCell>
                   <TableCell className="text-right text-xs font-medium" title={record.hasTokenUsage ? `输入 ${record.inputTokens.toLocaleString("zh-CN")} · 输出 ${record.outputTokens.toLocaleString("zh-CN")}` : "未上报"}>{record.hasTokenUsage ? formatCompact(record.totalTokens) : "—"}</TableCell>
-                  <TableCell className="hidden text-right text-xs xl:table-cell">{speed ? `≈ ${speed} tok/s` : "—"}</TableCell>
-                  <TableCell className="hidden text-right text-xs 2xl:table-cell">{requestFirstTokenCell(record) ?? "—"}</TableCell>
+                  <TableCell className="hidden text-right text-xs xl:table-cell">{requestSpeedText(record)}</TableCell>
+                  <TableCell className="hidden text-right text-xs 2xl:table-cell">{requestFirstTokenText(record)}</TableCell>
                   <TableCell className="text-right text-xs"><div>{formatUsdCost(record.totalCostUsd)}</div><div className="mt-0.5 text-[10px] text-muted-foreground">{record.billable === false ? "未计费" : formatCredits(record.credits, record.hasCredit)}</div></TableCell>
                   {visible.includes("provider") && <TableCell className="truncate text-xs" title={record.provider}>{record.provider}</TableCell>}
                   {visible.includes("input") && <TableCell className="text-right text-xs">{record.hasTokenUsage ? formatCompact(record.inputTokens) : "—"}</TableCell>}

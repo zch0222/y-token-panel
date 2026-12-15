@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   collectFirstTokenMedians,
+  collectFirstTokenStats,
   estimatedFirstTokenMs,
   formatFirstTokenSeconds,
   medianOfSorted,
+  percentileOfSorted,
 } from "@/lib/first-token";
 import type { UsageRecord } from "@/lib/usage";
 
@@ -57,6 +59,50 @@ describe("collectFirstTokenMedians", () => {
     expect(collectFirstTokenMedians([record("codebuddy", undefined)])).toEqual({
       firstTokenMedianMs: null,
       estFirstTokenMedianMs: null,
+    });
+  });
+});
+
+describe("percentileOfSorted", () => {
+  it("最近秩百分位；空数组为 null，索引钳制在数组范围内", () => {
+    expect(percentileOfSorted([], 0.9)).toBeNull();
+    expect(percentileOfSorted([5], 0.9)).toBe(5);
+    expect(percentileOfSorted([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.9)).toBe(9);
+    expect(percentileOfSorted(Array.from({ length: 20 }, (_, index) => index + 1), 0.9)).toBe(18);
+    expect(percentileOfSorted([1, 2, 3], 0)).toBe(1);
+    expect(percentileOfSorted([1, 2, 3], 1)).toBe(3);
+  });
+});
+
+describe("collectFirstTokenStats", () => {
+  it("精确 / 估算拆分，输出 P50、P90 与样本数，失败请求不参与", () => {
+    const stats = collectFirstTokenStats([
+      record("zcode", 100),
+      record("zcode", 300),
+      record("zcode", 200),
+      record("claude", 700),
+      record("codex", 900),
+      record("zcode", 50, "error"),
+      record("claude", undefined),
+    ]);
+    expect(stats).toEqual({
+      firstTokenMedianMs: 200,
+      estFirstTokenMedianMs: 800,
+      firstTokenP90Ms: 300,
+      estFirstTokenP90Ms: 900,
+      firstTokenSamples: 3,
+      estFirstTokenSamples: 2,
+    });
+  });
+
+  it("没有样本时计数为零、分位数为 null", () => {
+    expect(collectFirstTokenStats([record("qoder", undefined)])).toEqual({
+      firstTokenMedianMs: null,
+      estFirstTokenMedianMs: null,
+      firstTokenP90Ms: null,
+      estFirstTokenP90Ms: null,
+      firstTokenSamples: 0,
+      estFirstTokenSamples: 0,
     });
   });
 });

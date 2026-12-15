@@ -55,6 +55,14 @@ export function estimatedFirstTokenMs(
   return firstToken > 0 && firstToken <= latencyMs ? firstToken : undefined;
 }
 
+/** 已排序数值数组的最近秩百分位；空数组返回 null。 */
+export function percentileOfSorted(values: number[], p: number): number | null {
+  const count = values.length;
+  if (count === 0) return null;
+  const index = Math.min(count - 1, Math.max(0, Math.ceil(p * count) - 1));
+  return values[index]!;
+}
+
 /** 已排序数值数组的中位数；空数组返回 null。 */
 export function medianOfSorted(values: number[]): number | null {
   if (values.length === 0) return null;
@@ -72,14 +80,22 @@ export interface FirstTokenMedians {
   estFirstTokenMedianMs: number | null;
 }
 
+/** 首 token 双口径统计：P50 / P90 与参与统计的成功请求样本数。 */
+export interface FirstTokenStats extends FirstTokenMedians {
+  firstTokenP90Ms: number | null;
+  estFirstTokenP90Ms: number | null;
+  firstTokenSamples: number;
+  estFirstTokenSamples: number;
+}
+
 /**
  * 首字时间长尾明显（偶尔一次排队就是十几秒），平均值会被拉高，取中位数
  * （cc-switch first_token_medians 同款取舍）。精确与估算分开统计：估算起点
  * 系统性偏高，混在一起会互相污染；展示时精确优先、没有才回落估算。
  */
-export function collectFirstTokenMedians(
+export function collectFirstTokenStats(
   records: Pick<UsageRecord, "firstTokenMs" | "harness" | "status">[],
-): FirstTokenMedians {
+): FirstTokenStats {
   const precise: number[] = [];
   const estimated: number[] = [];
   for (const record of records) {
@@ -93,6 +109,20 @@ export function collectFirstTokenMedians(
   return {
     firstTokenMedianMs: medianOfSorted(precise),
     estFirstTokenMedianMs: medianOfSorted(estimated),
+    firstTokenP90Ms: percentileOfSorted(precise, 0.9),
+    estFirstTokenP90Ms: percentileOfSorted(estimated, 0.9),
+    firstTokenSamples: precise.length,
+    estFirstTokenSamples: estimated.length,
+  };
+}
+
+export function collectFirstTokenMedians(
+  records: Pick<UsageRecord, "firstTokenMs" | "harness" | "status">[],
+): FirstTokenMedians {
+  const stats = collectFirstTokenStats(records);
+  return {
+    firstTokenMedianMs: stats.firstTokenMedianMs,
+    estFirstTokenMedianMs: stats.estFirstTokenMedianMs,
   };
 }
 

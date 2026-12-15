@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { CalendarDays, ChevronDown, FilterX, RefreshCw, SlidersHorizontal, X } from "lucide-react";
 import { CustomRangePicker } from "@/components/dashboard/custom-range-picker";
-import { HarnessSelect } from "@/components/dashboard/harness-switcher";
+import { HarnessSelect } from "@/components/dashboard/harness-select";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,

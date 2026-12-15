@@ -8,14 +8,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { TableCell, TableRow } from "@/components/ui/table";
 import { formatUsdCost } from "@/lib/model-pricing";
 import { cn } from "@/lib/utils";
-import { formatFirstTokenSeconds, PRECISE_FIRST_TOKEN_HARNESSES } from "@/lib/first-token";
-import { formatEstimatedTokensPerSecond } from "@/lib/speed";
+import { PRECISE_FIRST_TOKEN_HARNESSES } from "@/lib/first-token";
+import { requestFirstTokenText, requestSpeedText } from "@/lib/usage-metrics";
 import {
   formatCredits,
   formatPercent,
   formatTime,
   getHarnessLabel,
-  type GroupStat,
   type RecordSortKey,
   type SortOrder,
   type UsageRecord,
@@ -67,22 +66,6 @@ export function EmptyRow({
       </TableCell>
     </TableRow>
   );
-}
-
-export const SPEED_HELP = "汇总速度 = Σ输出 Tokens ÷ Σ耗时（只统计输出 ≥ 200 且耗时 ≥ 1s 的请求）。会话日志的估算耗时包含首字等待，结果仅作参考。";
-export const FIRST_TOKEN_HELP = "首字时间（TTFT）= 请求发出到上游开始输出的等待。分组行取中位数；带 ≈ 的值按会话时间戳推算，未上报不以 0 替代。";
-
-export function firstTokenCell(stat: Pick<GroupStat, "firstTokenMedianMs" | "estFirstTokenMedianMs">): { text: string; estimated: boolean } | null {
-  const precise = formatFirstTokenSeconds(stat.firstTokenMedianMs);
-  if (precise !== null) return { text: precise, estimated: false };
-  const estimated = formatFirstTokenSeconds(stat.estFirstTokenMedianMs);
-  return estimated === null ? null : { text: estimated, estimated: true };
-}
-
-export function requestFirstTokenCell(record: UsageRecord): string | null {
-  const value = formatFirstTokenSeconds(record.firstTokenMs);
-  if (value === null) return null;
-  return PRECISE_FIRST_TOKEN_HARNESSES.has(record.harness) ? value : `≈ ${value}`;
 }
 
 const RECORDS_PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
@@ -206,10 +189,10 @@ export function useRequestDetail(
               <DetailItem label="估算成本（本地价格表）" value={detail.totalCostUsd === undefined ? detail.hasTokenUsage ? "未定价" : "—" : `${formatUsdCost(detail.totalCostUsd, true)}${detail.pricingModel ? ` · 按 ${detail.pricingModel}` : ""}`} />
               <DetailItem label="计费 Credits" value={formatCredits(detail.credits, detail.hasCredit)} />
               <DetailItem label="首字 / 耗时" value={[
-                detail.firstTokenMs !== undefined ? PRECISE_FIRST_TOKEN_HARNESSES.has(detail.harness) ? formatFirstTokenSeconds(detail.firstTokenMs) ?? "—" : `≈ ${formatFirstTokenSeconds(detail.firstTokenMs) ?? "—"}（估算）` : "—",
+                detail.firstTokenMs !== undefined ? requestFirstTokenText(detail) : "—",
                 detail.estimatedDurationMs !== undefined ? `${(detail.estimatedDurationMs / 1000).toFixed(1)} s${detail.harness === "antigravity" ? "" : "（估算）"}` : "—",
               ].join(" / ")} />
-              <DetailItem label="速度" value={formatEstimatedTokensPerSecond(detail) == null ? "—（未达速度门槛）" : `${detail.harness === "antigravity" ? "" : "≈ "}${formatEstimatedTokensPerSecond(detail)} tok/s`} />
+              <DetailItem label="速度" value={requestSpeedText(detail) === "—" ? "—（未达速度门槛）" : requestSpeedText(detail)} />
               {detail.billable !== undefined && <DetailItem label="计费状态" value={detail.billable ? "计费" : "不计费"} />}
               {detail.billable === false && detail.reportedCredits !== undefined && <DetailItem label="服务端报告 Credits" value={`${formatCredits(detail.reportedCredits)}（未扣费）`} />}
               {detail.contextUsageRatio !== undefined && <DetailItem label="请求时上下文占用" value={formatPercent(detail.contextUsageRatio)} />}

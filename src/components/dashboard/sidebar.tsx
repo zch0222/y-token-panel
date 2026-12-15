@@ -2,9 +2,10 @@
 
 import {
   BookMarked,
-  CalendarDays,
-  ChartNoAxesCombined,
+  Boxes,
+  Coins,
   Database,
+  Gauge,
   Ellipsis,
   LayoutDashboard,
   ListChecks,
@@ -23,18 +24,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import type { DashboardView } from "@/lib/dashboard-url";
 import { cn } from "@/lib/utils";
 import { formatTime } from "@/lib/usage";
-
-export type DashboardView =
-  | "overview"
-  | "logs"
-  | "analysis"
-  | "calendar"
-  | "pricing"
-  | "balance"
-  | "presets"
-  | "kcode";
 
 interface SidebarProps {
   view: DashboardView;
@@ -57,17 +49,18 @@ const navigationGroups: Array<{ label: string; items: NavItem[] }> = [
   {
     label: "数据",
     items: [
-      { id: "overview", label: "用量概览", icon: LayoutDashboard },
+      { id: "overview", label: "总览", icon: LayoutDashboard },
+      { id: "performance", label: "性能", icon: Gauge },
+      { id: "tokens", label: "Token 用量", icon: Coins },
+      { id: "models", label: "模型与价格", icon: Boxes },
       { id: "logs", label: "请求日志", icon: ListChecks },
-      { id: "analysis", label: "用量分析", icon: ChartNoAxesCombined },
-      { id: "calendar", label: "用量日历", icon: CalendarDays },
     ],
   },
   {
     label: "工具与配置",
     items: [
       { id: "balance", label: "余额查询", icon: Wallet },
-      { id: "pricing", label: "模型价格", icon: Tags },
+      { id: "pricing", label: "价格目录", icon: Tags },
       { id: "presets", label: "模型预设", icon: BookMarked },
       { id: "kcode", label: "Kimi Code", icon: Wrench },
     ],
@@ -170,13 +163,14 @@ export function MobileTabBar({
   onOpenNavigation,
 }: Pick<SidebarProps, "view" | "onViewChange"> & { onOpenNavigation: () => void }) {
   const tabs: Array<{ id: DashboardView | "more"; label: string; icon: LucideIcon }> = [
-    { id: "overview", label: "概览", icon: LayoutDashboard },
+    { id: "overview", label: "总览", icon: LayoutDashboard },
+    { id: "performance", label: "性能", icon: Gauge },
+    { id: "tokens", label: "用量", icon: Coins },
     { id: "logs", label: "日志", icon: ListChecks },
-    { id: "analysis", label: "分析", icon: ChartNoAxesCombined },
     { id: "more", label: "更多", icon: Ellipsis },
   ];
   return (
-    <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] md:hidden" aria-label="移动端底部导航">
+    <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] md:hidden" aria-label="移动端底部导航">
       {tabs.map((tab) => {
         const Icon = tab.icon;
         const active = tab.id !== "more" && view === tab.id;

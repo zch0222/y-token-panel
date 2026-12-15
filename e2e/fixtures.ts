@@ -38,6 +38,9 @@ const summary = {
   unbilledCredits: 0,
   tokens: 38_750,
   hasTokens: true,
+  costUsd: 0.45,
+  hasCost: true,
+  unpricedRequests: 3,
   inputTokens: 25_000,
   outputTokens: 7_500,
   cacheReadTokens: 5_000,
@@ -46,6 +49,18 @@ const summary = {
   successRate: 1,
   speedOutputTokens: 7_500,
   speedDurationMs: 125_000,
+  speedSamples: 20,
+  firstTokenMedianMs: 820,
+  estFirstTokenMedianMs: 1_100,
+  firstTokenP90Ms: 980,
+  estFirstTokenP90Ms: 1_400,
+  firstTokenSamples: 18,
+  estFirstTokenSamples: 20,
+  cacheCreationTokens: 1_250,
+  inputCostUsd: 0.18,
+  outputCostUsd: 0.22,
+  cacheReadCostUsd: 0.03,
+  cacheCreationCostUsd: 0.02,
 };
 
 const group = (key: string) => ({ ...summary, key, lastUsed: records[0].timestamp });
@@ -105,6 +120,12 @@ export const usageView = {
       inputTokens: 10_000,
       cacheReadTokens: 2_000,
       cacheableInputTokens: 10_000,
+      outputTokens: 3_000,
+      cost: 0.18,
+      speedOutputTokens: 3_000,
+      speedDurationMs: 50_000,
+      firstTokenMedianMs: 700,
+      estFirstTokenMedianMs: 1_000,
     },
     {
       key: "01",
@@ -118,6 +139,12 @@ export const usageView = {
       inputTokens: 15_000,
       cacheReadTokens: 3_000,
       cacheableInputTokens: 20_000,
+      outputTokens: 4_500,
+      cost: 0.27,
+      speedOutputTokens: 4_500,
+      speedDurationMs: 75_000,
+      firstTokenMedianMs: 850,
+      estFirstTokenMedianMs: 1_200,
     },
   ],
   groups: {
@@ -136,6 +163,25 @@ export const usageView = {
     models: [{ value: "kimi-k3.1-pro", count: 13 }, { value: "claude-sonnet-e2e", count: 12 }],
   },
   filteredCount: 25,
+  breakdown: [
+    { harness: "dsh", provider: "DeepSeek", model: "kimi-k3.1-pro", requests: 13, tokens: 13_750, inputTokens: 9_000, outputTokens: 3_000, cacheReadTokens: 1_500, costUsd: 0.2, hasCost: true },
+    { harness: "claude", provider: "Anthropic", model: "claude-sonnet-e2e", requests: 12, tokens: 25_000, inputTokens: 16_000, outputTokens: 4_500, cacheReadTokens: 3_500, costUsd: 0.25, hasCost: true },
+  ],
+};
+
+export const pricingCatalog = {
+  models: [
+    {
+      modelId: "claude-sonnet-e2e",
+      displayName: "Claude Sonnet E2E",
+      inputCostPerMillion: "3",
+      outputCostPerMillion: "15",
+      cacheReadCostPerMillion: "0.3",
+      cacheCreationCostPerMillion: "3.75",
+    },
+  ],
+  sync: { autoSyncEnabled: false, includeCommonModels: false, selectedModelKeys: [], excludedCommonModelKeys: [], lastSyncAt: null, lastSyncError: null },
+  configPath: "pricing.json",
 };
 
 /**
@@ -340,6 +386,8 @@ export interface UsageMockOptions {
 
 export async function mockUsageApi(page: Page, options: UsageMockOptions = {}) {
   const requests: URL[] = [];
+  await page.route("**/api/pricing", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(pricingCatalog) }));
+  await page.route("**/api/pricing/models-dev", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ changed: false }) }));
   await page.route("**/api/usage/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
