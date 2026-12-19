@@ -23,7 +23,8 @@ export type DashboardView =
   | "pricing"
   | "balance"
   | "presets"
-  | "kcode";
+  | "kcode"
+  | "dsh";
 export type PerformanceDimension = "model" | "provider" | "harness";
 export type TokensTab = "provider" | "harness" | "project" | "calendar";
 
@@ -97,6 +98,7 @@ const VIEWS = new Set<DashboardView>([
   "balance",
   "presets",
   "kcode",
+  "dsh",
 ]);
 const PAGE_SIZES = new Set([10, 20, 50, 100]);
 

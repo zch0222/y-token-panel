@@ -20,8 +20,8 @@ import {
 } from "@/components/dashboard/kcode/types";
 
 /**
- * Kimi Code「原始配置」面板：默认折叠，展开后按固定间隔轮询
- * /api/harness/kcode/raw，实时展示 ~/.kimi-code/config.toml 的磁盘原文。
+ * 通用「原始配置」面板（Kimi Code 与 DeepSeek Harness 共用）：默认折叠，
+ * 展开后按固定间隔轮询对应 raw 接口，实时展示磁盘原文。
  * 原文逐字节返回、不做任何替换（审计审查用），解析失败的文件也能在这里排查。
  */
 
@@ -32,6 +32,12 @@ interface RawConfigPanelProps {
   path?: string;
   /** 父级保存/刷新后递增，展开时立即重读一次。 */
   refreshKey?: number;
+  /** 读取磁盘原文的接口。 */
+  endpoint?: string;
+  /** 标题旁展示的文件名。 */
+  fileName?: string;
+  /** 文件尚未创建时的提示。 */
+  emptyHint?: string;
 }
 
 function formatClock(timestamp: number): string {
@@ -47,6 +53,9 @@ function formatBytes(size: number): string {
 export function RawConfigPanel({
   path,
   refreshKey = 0,
+  endpoint = "/api/harness/kcode/raw",
+  fileName = "config.toml",
+  emptyHint = "配置文件尚未创建；保存任意供应商后，这里会实时出现内容。",
 }: RawConfigPanelProps) {
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<KcodeRawView | null>(null);
@@ -61,7 +70,7 @@ export function RawConfigPanel({
     if (inFlight.current) return;
     inFlight.current = true;
     try {
-      const next = await kcodeApi<KcodeRawView>("/api/harness/kcode/raw");
+      const next = await kcodeApi<KcodeRawView>(endpoint);
       if (isCancelled?.()) return;
       setData(next);
       setError(null);
@@ -71,7 +80,7 @@ export function RawConfigPanel({
     } finally {
       inFlight.current = false;
     }
-  }, []);
+  }, [endpoint]);
 
   useEffect(() => {
     if (!open) return;
@@ -146,7 +155,7 @@ export function RawConfigPanel({
             原始配置
           </span>
           <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-            config.toml
+            {fileName}
           </span>
           {open ? (
             <Badge
@@ -211,7 +220,7 @@ export function RawConfigPanel({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-4 py-2">
             <div className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
               <span className="truncate font-mono">
-                {data?.path ?? path ?? "config.toml"}
+                {data?.path ?? path ?? fileName}
               </span>
             </div>
             {data?.exists === true && (
@@ -231,12 +240,12 @@ export function RawConfigPanel({
             error === null && (
               <div className="flex items-center gap-2 px-4 py-6 text-xs text-muted-foreground">
                 <Loader2 className="size-3.5 animate-spin" />
-                正在读取 config.toml…
+                正在读取 {fileName}…
               </div>
             )
           ) : !data.exists ? (
             <div className="px-4 py-6 text-xs text-muted-foreground">
-              配置文件尚未创建；保存任意供应商后，这里会实时出现内容。
+              {emptyHint}
             </div>
           ) : (
             <pre className="scrollbar-subtle max-h-[420px] overflow-auto px-4 py-3 font-mono text-[11px] leading-5 text-foreground/85">

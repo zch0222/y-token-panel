@@ -11,6 +11,7 @@
 - 请求日志、供应商、模型和项目聚合表格
 - 请求详情、分页、CSV 导出、自动刷新、深色 / 浅色主题
 - 余额查询面板：集中查询供应商账户余额与 GLM / Kimi 等编程套餐额度，内置限流保护（见下文）
+- Kimi Code 与 DeepSeek Harness 本地配置工作台：内联管理供应商、模型、默认模型与凭据（密钥只写）
 
 ## 启动
 
@@ -262,6 +263,22 @@ npx vitest run src/lib/cloud src/lib/usage-store-cloud.test.ts
 ~~~
 
 云服务测试使用内存 PGlite，覆盖注册登录、设备授权、幂等批次、序号冲突、账号隔离、凭据轮换重放检测、批量删除防护与校准交换。
+
+## DeepSeek Harness 配置管理
+
+侧栏「工具与配置 → DeepSeek Harness」提供与 Kimi Code 工作台同款的本地配置管理，读写的是 DSH 自身模型页维护的两份文件：
+
+- **profile patch**：`$DSH_HOME/profiles/<profile>/cordis.patch.yml`（`$DSH_HOME` 规则同 `@deepseek-ai/dsh-home-paths`，缺省 `~/.dsh`；`<profile>` 取 `DSH_PROFILE`，未设置时优先已存在的 `desktop`，否则 `web`）。
+  - `llm-pi-ai.config.providers`：按路由键管理的 pi-ai 供应商。字段、默认值与校验口径取自本机 DSH 0.3.0-rc.4 的 `dsh-llm-pi-ai/src/config.ts`、`catalog.ts`、`provider.ts` 与 `dsh-client-ui-settings-models`：供应商级 `apiKeyEnv`、`displayName`、`api`（`openai-completions` / `openai-responses` / `anthropic-messages` / `google-generative-ai`）、`baseURL`；`models` 数组内逐项可编辑 `id`、`name`、`contextWindow`、`maxTokens`、`input`、`reasoningEfforts`。`compat` 会按各协议 gate 校验字段名、值与协议归属；未在表单展示的 `headers`、`retryPolicy`、`defaultInput`、`defaultContextWindow` 与模型级 `compat` 等高级字段保存时原样保留（目录专有的 `modelOverrides` 引用与 `retryPolicy` 深层约束仍由 DSH 运行时最终校验）。内置目录路由可沿用目录协议/端点/模型；自定义路由必须显式声明协议、地址与模型。
+  - `agent-default-model.config`：`{ provider, model, reasoningEffort? }`，即新会话默认模型选择；在模型行点「设为默认」或「设为当前供应商」更新。
+  - 写入按 YAML Document AST 做最小替换：只重写真正变化的供应商/字段，其他配置行以及未变化的节点（含注释与 `!!js` 表达式）保留；含 `!!js` 或 YAML 别名的供应商拒绝被改写（仍可编辑其他供应商或删除它）；文件损坏时只展示原文、拒绝覆盖。
+- **凭据库**：`$DSH_HOME/.credentials.yaml` 的 `refs.<apiKeyEnv>`。API 密钥只写、不回显明文；视图只返回按 DSH `maskCredential` 生成的脱敏预览。新输入密钥且配置未写 `apiKeyEnv` 时按 DSH `deriveKeyRef` 推导 `<ROUTE>_API_KEY` 并写回引用；保存前会预检凭据库，损坏、旧版无 `version`、非法 refs/records 的文件一律拒绝写入。删除供应商对齐 DSH：仅当 profile **显式声明**的 `apiKeyEnv` 恰等于 `<ROUTE>_API_KEY` 时，先清理该 `refs` 项再删除配置（第一步失败时供应商保留、可幂等重试）；未声明 `apiKeyEnv` 时即使 `refs` 存在同名派生键也保留，自定义引用、`records` 与未知顶层键同样保留。
+- **并发**：配置与凭据的读改写均持有与 DSH 兼容的 `<file>.lock` 跨进程写锁并原子替换，避免在 DSH Desktop 运行时用旧快照覆盖它刚写入的凭据或设置。
+- 原始配置面板实时展示 `cordis.patch.yml` 原文；凭据库不在此面板暴露。DeepSeek 直连路由（`llm-deepseek`）、账号路由、`modelOverrides` 与部署方 home patch 插入的 provider 行不在本页管理范围内。
+
+~~~bash
+npx vitest run src/lib/harness-config/dsh.test.ts
+~~~
 
 ## 检查
 

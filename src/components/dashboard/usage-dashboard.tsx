@@ -5,6 +5,7 @@ import { Database, Moon, RefreshCw, Settings2, Sun } from "lucide-react";
 import { BalanceView } from "@/components/dashboard/balance-view";
 import { CloudAccountButton } from "@/components/dashboard/cloud-account";
 import { DataNotices } from "@/components/dashboard/data-notices";
+import { DshConfigView } from "@/components/dashboard/dsh-config-view";
 import { GlobalFilterBar } from "@/components/dashboard/global-filter-bar";
 import { useDashboardRoute } from "@/components/dashboard/hooks/use-dashboard-route";
 import { useDisplayPreferences } from "@/components/dashboard/hooks/use-display-preferences";
@@ -39,6 +40,7 @@ const viewTitles: Record<DashboardView, { title: string; subtitle: string }> = {
   balance: { title: "余额查询", subtitle: "查询供应商账户与套餐余额" },
   presets: { title: "模型预设", subtitle: "管理可复用的模型配置" },
   kcode: { title: "Kimi Code 配置", subtitle: "管理 Kimi Code 供应商与模型" },
+  dsh: { title: "DeepSeek Harness 配置", subtitle: "管理 DeepSeek Harness 的 pi-ai 供应商、模型与凭据引用" },
 };
 
 const dataViews = new Set<DashboardView>(["overview", "performance", "tokens", "models", "sessions", "logs"]);
@@ -105,7 +107,7 @@ export function UsageDashboard() {
         </header>
         <TabletNavigation view={route.view} onViewChange={changeView} onOpenNavigation={() => setMobileNavigationOpen(true)} />
         <div className="mx-auto w-full max-w-[1600px] px-4 py-5 sm:px-6 sm:py-6">
-          {route.view === "balance" ? <BalanceView /> : route.view === "pricing" ? <PricingView /> : route.view === "presets" ? <ModelPresetsView /> : route.view === "kcode" ? <KcodeConfigView onOpenPresets={() => changeView("presets")} /> : (
+          {route.view === "balance" ? <BalanceView /> : route.view === "pricing" ? <PricingView /> : route.view === "presets" ? <ModelPresetsView /> : route.view === "kcode" ? <KcodeConfigView onOpenPresets={() => changeView("presets")} /> : route.view === "dsh" ? <DshConfigView /> : (
             <>
               {dataViews.has(route.view) && !route.session && <GlobalFilterBar filters={route.filters} facets={view?.facets ?? { harnesses: [], projects: [], providers: [], models: [] }} sources={view?.sources ?? []} filteredCount={view?.summary.requests ?? 0} loading={!view} updating={updating} calendar={route.view === "tokens" && route.tokensTab === "calendar"} showCount={route.view !== "logs"} showHarnessSelect onChange={setFilters} onReset={() => setFilters({ ...route.filters, range: "today", start: undefined, end: undefined, harness: "all", project: "all", provider: "all", model: "all", billing: "all" })} />}
               <div className="mb-4 flex items-center justify-between gap-3 text-[11px] text-muted-foreground"><span>{state.lastSyncedAt ? `上次同步 ${formatTime(state.lastSyncedAt)}` : "正在连接本地数据"}</span>{updating && <span className="inline-flex items-center gap-1.5"><RefreshCw className="size-3 animate-spin" />更新中</span>}</div>

@@ -2,6 +2,7 @@
 
 import {
   BookMarked,
+  Bot,
   Boxes,
   Coins,
   Database,
@@ -65,6 +66,7 @@ const navigationGroups: Array<{ label: string; items: NavItem[] }> = [
       { id: "pricing", label: "价格目录", icon: Tags },
       { id: "presets", label: "模型预设", icon: BookMarked },
       { id: "kcode", label: "Kimi Code", icon: Wrench },
+      { id: "dsh", label: "DeepSeek Harness", icon: Bot },
     ],
   },
 ];
