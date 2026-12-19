@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, ChevronRight, CircleAlert, CircleHelp, Download, Search, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -38,7 +38,14 @@ const optionalColumns = [
   { id: "provider", label: "供应商" },
   { id: "requestId", label: "请求 ID" },
 ] as const;
+const responsiveColumns = [
+  { id: "project", label: "项目" },
+  { id: "speed", label: "速度" },
+  { id: "firstToken", label: "首字" },
+] as const;
 type OptionalColumn = (typeof optionalColumns)[number]["id"];
+type ResponsiveColumn = (typeof responsiveColumns)[number]["id"];
+type VisibleColumn = OptionalColumn | ResponsiveColumn;
 
 function LogSearch({ filters, onChange }: { filters: LogFilters; onChange: (filters: LogFilters) => void }) {
   return (
@@ -84,7 +91,7 @@ export function RequestLogView({
 }: RequestLogViewProps) {
   const { selectRecord, detailDialog, selectedKey } = useRequestDetail(records?.records ?? [], { onSameModel, onSameSession });
   const [density, setDensity] = useState<"standard" | "compact">("standard");
-  const [visible, setVisible] = useState<OptionalColumn[]>([]);
+  const [visible, setVisible] = useState<VisibleColumn[]>([]);
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -94,7 +101,7 @@ export function RequestLogView({
         if (savedDensity === "compact" || savedDensity === "standard") setDensity(savedDensity);
         if (savedColumns) {
           const parsed = JSON.parse(savedColumns) as string[];
-          setVisible(optionalColumns.map((item) => item.id).filter((id) => parsed.includes(id)));
+          setVisible([...optionalColumns, ...responsiveColumns].map((item) => item.id).filter((id) => parsed.includes(id)));
         }
       } catch { /* 本地偏好不可用时使用默认值。 */ }
       setPreferencesLoaded(true);
@@ -111,7 +118,7 @@ export function RequestLogView({
   const sortable = (label: string, key: RecordSortKey, className?: string, defaultOrder: SortOrder = "desc") => (
     <SortableTableHead label={label} sortKey={key} sort={sort} order={order} onSort={onSort} defaultOrder={defaultOrder} align={key === "timestamp" || key === "model" || key === "project" ? "left" : "right"} className={className} />
   );
-  const columnCount = 8 + visible.length;
+  const columnCount = 8 + visible.filter((id) => optionalColumns.some((column) => column.id === id)).length;
   const mobileSort = (key: RecordSortKey) => onSort(key, key === "firstToken" ? "asc" : key === "harness" || key === "project" || key === "model" ? "asc" : "desc");
 
   return (
@@ -135,8 +142,11 @@ export function RequestLogView({
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button type="button" variant="outline" size="sm" className="h-9" />}><SlidersHorizontal /><span className="hidden sm:inline">列与密度</span><span className="sm:hidden">列</span></DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
-            <DropdownMenuLabel>添加列</DropdownMenuLabel>
-            {optionalColumns.map((column) => <DropdownMenuCheckboxItem key={column.id} checked={visible.includes(column.id)} onCheckedChange={(checked) => setVisible((previous) => checked ? [...previous, column.id] : previous.filter((id) => id !== column.id))}>{column.label}</DropdownMenuCheckboxItem>)}
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>添加列</DropdownMenuLabel>
+              {responsiveColumns.map((column) => <DropdownMenuCheckboxItem key={column.id} className="xl:hidden" checked={visible.includes(column.id)} onCheckedChange={(checked) => setVisible((previous) => checked ? [...previous, column.id] : previous.filter((id) => id !== column.id))}>{column.label}</DropdownMenuCheckboxItem>)}
+              {optionalColumns.map((column) => <DropdownMenuCheckboxItem key={column.id} checked={visible.includes(column.id)} onCheckedChange={(checked) => setVisible((previous) => checked ? [...previous, column.id] : previous.filter((id) => id !== column.id))}>{column.label}</DropdownMenuCheckboxItem>)}
+            </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuCheckboxItem checked={density === "compact"} onCheckedChange={(checked) => setDensity(checked ? "compact" : "standard")}>紧凑行高</DropdownMenuCheckboxItem>
           </DropdownMenuContent>
@@ -156,10 +166,10 @@ export function RequestLogView({
             <TableRow className="bg-muted/20 hover:bg-muted/20">
               {sortable("时间", "timestamp", "w-[112px] pl-5")}
               {sortable("模型 / 来源", "model")}
-              {sortable("项目", "project", "hidden w-[15%] xl:table-cell")}
+              {sortable("项目", "project", visible.includes("project") ? "w-[15%]" : "hidden w-[15%] xl:table-cell")}
               {sortable("Tokens", "totalTokens", "w-[100px]")}
-              {sortable("速度", "speed", "hidden w-[100px] xl:table-cell")}
-              {sortable("首字", "firstToken", "hidden w-[90px] 2xl:table-cell", "asc")}
+              {sortable("速度", "speed", visible.includes("speed") ? "w-[100px]" : "hidden w-[100px] xl:table-cell")}
+              {sortable("首字", "firstToken", visible.includes("firstToken") ? "w-[90px]" : "hidden w-[90px] xl:table-cell", "asc")}
               {sortable("成本 / Credits", "costUsd", "w-[130px]")}
               {visible.includes("provider") && <TableHead className="w-28 text-xs font-normal text-muted-foreground">供应商</TableHead>}
               {visible.includes("input") && sortable("输入", "inputTokens", "w-24")}
@@ -174,11 +184,11 @@ export function RequestLogView({
               return (
                 <TableRow key={`${record.harness}:${record.id}`} tabIndex={0} aria-label={`查看 ${record.model} 请求详情`} aria-selected={selectedKey === `${record.harness}:${record.id}`} onClick={() => selectRecord(record)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectRecord(record); } }} className={cn("cursor-pointer border-border/70 hover:bg-muted/40 focus-visible:bg-accent/60 focus-visible:outline-none", density === "standard" ? "h-14" : "h-11", selectedKey === `${record.harness}:${record.id}` && "bg-accent/60 shadow-[inset_2px_0_0_var(--primary)]")}>
                   <TableCell className="pl-5 font-mono text-xs"><div>{clock.format(record.timestamp)}</div><div className="mt-0.5 text-[10px] text-muted-foreground">{formatTime(record.timestamp).slice(0, 5)}</div></TableCell>
-                  <TableCell><div className="flex min-w-0 items-center gap-2"><HarnessIcon id={record.harness} size={32} /><div className="min-w-0"><div className="truncate text-xs font-medium" title={record.model}>{record.model}</div><div className="mt-0.5 truncate text-[10px] text-muted-foreground">{getHarnessLabel(record.harness)}<span className="xl:hidden"> · {record.project}</span></div></div></div></TableCell>
-                  <TableCell className="hidden truncate text-xs xl:table-cell" title={record.project}>{record.project}</TableCell>
+                  <TableCell><div className="flex min-w-0 items-center gap-2"><HarnessIcon id={record.harness} size={32} /><div className="min-w-0"><div className="truncate text-xs font-medium" title={record.model}>{record.model}</div><div className="mt-0.5 truncate text-[10px] text-muted-foreground">{getHarnessLabel(record.harness)}<span className={visible.includes("project") ? "hidden" : "xl:hidden"}> · {record.project}</span></div></div></div></TableCell>
+                  <TableCell className={visible.includes("project") ? "truncate text-xs" : "hidden truncate text-xs xl:table-cell"} title={record.project}>{record.project}</TableCell>
                   <TableCell className="text-right text-xs font-medium" title={record.hasTokenUsage ? `输入 ${record.inputTokens.toLocaleString("zh-CN")} · 输出 ${record.outputTokens.toLocaleString("zh-CN")}` : "未上报"}>{record.hasTokenUsage ? formatCompact(record.totalTokens) : "—"}</TableCell>
-                  <TableCell className="hidden text-right text-xs xl:table-cell">{requestSpeedText(record)}</TableCell>
-                  <TableCell className="hidden text-right text-xs 2xl:table-cell">{requestFirstTokenText(record)}</TableCell>
+                  <TableCell className={visible.includes("speed") ? "text-right text-xs" : "hidden text-right text-xs xl:table-cell"}>{requestSpeedText(record)}</TableCell>
+                  <TableCell className={visible.includes("firstToken") ? "text-right text-xs" : "hidden text-right text-xs xl:table-cell"}>{requestFirstTokenText(record)}</TableCell>
                   <TableCell className="text-right text-xs"><div>{formatUsdCost(record.totalCostUsd)}</div><div className="mt-0.5 text-[10px] text-muted-foreground">{record.billable === false ? "未计费" : formatCredits(record.credits, record.hasCredit)}</div></TableCell>
                   {visible.includes("provider") && <TableCell className="truncate text-xs" title={record.provider}>{record.provider}</TableCell>}
                   {visible.includes("input") && <TableCell className="text-right text-xs">{record.hasTokenUsage ? formatCompact(record.inputTokens) : "—"}</TableCell>}

@@ -72,6 +72,7 @@ test("请求日志全量排序、分页、局部筛选、详情和导出共用�
   await page.getByRole("button", { name: "请求日志", exact: true }).first().click();
 
   await expect(page.getByRole("heading", { name: "请求日志" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "首字 排序" })).toBeVisible();
   const harnessFilter = page.getByLabel("Harness 筛选").first();
   await expect(harnessFilter).toContainText("全部 Harness");
   await harnessFilter.click();
@@ -109,6 +110,17 @@ test("请求日志全量排序、分页、局部筛选、详情和导出共用�
   expect(exported?.searchParams.get("status")).toBe("success");
   expect(exported?.searchParams.get("sort")).toBe("costUsd");
   expect(exported?.searchParams.get("order")).toBe("asc");
+});
+
+test("窄屏下首字列默认隐藏，可从列管理选回", async ({ page }) => {
+  await mockUsageApi(page);
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto("/?view=logs");
+  const firstTokenHeader = page.getByRole("button", { name: "首字 排序" });
+  await expect(firstTokenHeader).toBeHidden();
+  await page.getByRole("button", { name: "列与密度" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "首字" }).click();
+  await expect(firstTokenHeader).toBeVisible();
 });
 
 test("性能页切换维度并展示排行和样本表格", async ({ page }) => {
