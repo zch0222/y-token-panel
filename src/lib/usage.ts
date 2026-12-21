@@ -21,7 +21,7 @@ export type HarnessId = (typeof HARNESS_OPTIONS)[number]["id"];
 export type HarnessFilter = "all" | HarnessId;
 export type RangeKey = "today" | "yesterday" | "7d" | "30d" | "all" | "custom";
 
-/** 趋势图聚合粒度；custom 按跨度自适应分档。 */
+/** 趋势图聚合粒度；缺省时 custom 按跨度自适应分档，也可显式指定。 */
 export type TrendGranularity = "minute" | "hour" | "day";
 export type MetricKey = "cost" | "credits" | "requests" | "tokens" | "cacheRate";
 export type GroupDimension = "model" | "provider" | "project" | "harness";
@@ -502,6 +502,14 @@ export interface TrendPoint {
   estFirstTokenMedianMs: number | null;
 }
 
+/** 性能趋势图按显式刻度查询时的响应；不影响自动口径的用量趋势数据。 */
+export interface UsageTrendView {
+  revision: number;
+  snapshotAvailable: boolean;
+  granularity: TrendGranularity;
+  trend: TrendPoint[];
+}
+
 export const RANGE_OPTIONS: Array<{ value: RangeKey; label: string }> = [
   { value: "today", label: "今天" },
   { value: "yesterday", label: "昨天" },
@@ -526,11 +534,14 @@ function matchesBilling(record: UsageRecord, billing: BillingFilter): boolean {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
 /** custom 跨度 ≤ 6 小时按分钟聚合，≤ 7 天按小时，更长按日期。 */
 const MINUTE_GRANULARITY_MAX_SPAN_MS = 6 * HOUR_MS;
 const HOUR_GRANULARITY_MAX_SPAN_MS = 7 * DAY_MS;
 /** custom 按日期聚合时最多铺满 366 天空桶；更长跨度只为出现过的日期建桶（同 all）。 */
 const DAY_SCAFFOLD_MAX_SPAN_MS = 366 * DAY_MS;
+/** 显式选择分钟/小时刻度时最多铺满的桶数（约 7 天分钟桶）；更长跨度只为出现过的桶建点（同 all）。 */
+export const MAX_DENSE_TREND_BUCKETS = 10_080;
 const pad = (value: number) => String(value).padStart(2, "0");
 
 export function startOfDay(date: Date): Date {
@@ -566,12 +577,17 @@ export function resolveRangeBounds(
   return getRangeBounds(filters.range, now);
 }
 
-/** 趋势聚合粒度：预设沿用原有口径（当天/昨天按小时，其余按日期），custom 按跨度分档。 */
+/**
+ * 趋势聚合粒度：显式 override 优先；缺省时预设沿用原有口径
+ * （当天/昨天按小时，其余按日期），custom 按跨度分档。
+ */
 export function getTrendGranularity(
   range: RangeKey,
   start?: number,
   end?: number,
+  override?: TrendGranularity,
 ): TrendGranularity {
+  if (override === "minute" || override === "hour" || override === "day") return override;
   if (range === "today" || range === "yesterday") return "hour";
   if (range !== "custom" || start === undefined || end === undefined) return "day";
   const span = end - start;
@@ -763,99 +779,73 @@ function emptyPoint(key: string, label: string, fullLabel: string): TrendPoint {
   };
 }
 
+function dateFromTrendBucket(key: string): Date {
+  const [year, month, day, hour = "0", minute = "0"] = key.split(/[- :]/);
+  return new Date(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute));
+}
+
+function presentTrendPoint(key: string, granularity: TrendGranularity): TrendPoint {
+  if (granularity === "day") {
+    const date = new Date(`${key}T00:00:00`);
+    return emptyPoint(key, `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`, key);
+  }
+  if (granularity === "hour") {
+    const date = dateFromTrendBucket(key);
+    const clock = `${pad(date.getHours())}:00`;
+    return emptyPoint(
+      key,
+      `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}`,
+      `${key}:00–${pad((date.getHours() + 1) % 24)}:00`,
+    );
+  }
+  const next = minuteKey(dateFromTrendBucket(key).getTime() + MINUTE_MS);
+  const fullLabel =
+    key.slice(0, 10) === next.slice(0, 10) ? `${key}–${next.slice(11)}` : `${key}–${next}`;
+  return emptyPoint(key, `${key.slice(5, 10)} ${key.slice(11)}`, fullLabel);
+}
+
 /**
- * 趋势桶脚手架：按范围生成从早到晚的空桶。`all` 范围只为出现过的日期
- * （presentDayKeys，升序）建桶；服务端聚合时传入 SQL 分组得到的日期键。
- * `custom` 按 getTrendGranularity 的粒度铺桶（边界缺省时返回空脚手架，
- * 正常链路由 resolveRangeBounds 先行拦截）。
+ * 趋势桶脚手架：按范围生成从早到晚的空桶。`all` 或超出铺桶上限的长跨度
+ * 只为出现过的桶（presentKeys，升序）建点；服务端聚合时传入 SQL 分组得到的桶键。
+ * `custom` 的缺省粒度仍按跨度分档；显式 override 可取 minute / hour / day
+ * （边界缺省时返回空脚手架，正常链路由 resolveRangeBounds 先行拦截）。
  */
 export function createTrendPoints(
   range: RangeKey,
   now = new Date(),
-  presentDayKeys: string[] = [],
+  presentKeys: string[] = [],
   custom?: { start?: number; end?: number },
+  override?: TrendGranularity,
 ): Map<string, TrendPoint> {
   const points = new Map<string, TrendPoint>();
-  const granularity = getTrendGranularity(range, custom?.start, custom?.end);
-  const hourly = range === "today" || range === "yesterday";
+  const granularity = getTrendGranularity(range, custom?.start, custom?.end, override);
+  const addPresent = () => {
+    for (const key of Array.from(new Set(presentKeys)).sort()) {
+      if (key) points.set(key, presentTrendPoint(key, granularity));
+    }
+  };
 
-  if (range === "custom") {
-    const { start, end } = custom ?? {};
-    if (start === undefined || end === undefined) return points;
-    if (granularity === "minute") {
-      for (let timestamp = floorMinute(start); timestamp <= end; timestamp += 60_000) {
-        const key = minuteKey(timestamp);
-        const next = minuteKey(timestamp + 60_000);
-        // 桶区间文案与小时桶一致：同天右侧只带时间，跨天带完整日期。
-        const fullLabel =
-          key.slice(0, 10) === next.slice(0, 10) ? `${key}–${next.slice(11)}` : `${key}–${next}`;
-        points.set(key, emptyPoint(key, key.slice(11), fullLabel));
-      }
-    } else if (granularity === "hour") {
-      // 跨天的 custom 小时桶在 label 上带日期前缀，避免连续多天出现重复的 “10:00”。
-      const sameDay = dateKey(start) === dateKey(end);
-      for (let timestamp = floorHour(start); timestamp <= end; timestamp += HOUR_MS) {
-        const key = hourKey(timestamp);
-        const date = new Date(timestamp);
-        const clock = `${pad(date.getHours())}:00`;
-        points.set(
-          key,
-          emptyPoint(
-            key,
-            sameDay ? clock : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}`,
-            `${key}:00–${pad((date.getHours() + 1) % 24)}:00`,
-          ),
-        );
-      }
-    } else if (end - start <= DAY_SCAFFOLD_MAX_SPAN_MS) {
-      for (let timestamp = startOfDay(new Date(start)).getTime(); timestamp <= end; timestamp += DAY_MS) {
-        const key = dateKey(timestamp);
-        const date = new Date(timestamp);
-        points.set(
-          key,
-          emptyPoint(key, `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`, key),
-        );
+  if (granularity === "day") {
+    if (range === "all") {
+      addPresent();
+      return points;
+    }
+    let start: number;
+    let end: number;
+    if (range === "custom") {
+      const bounds = custom ?? {};
+      if (bounds.start === undefined || bounds.end === undefined) return points;
+      start = bounds.start;
+      end = bounds.end;
+      // 超长跨度只为出现过的日期建桶，与 all 分支一致。
+      if (end - start > DAY_SCAFFOLD_MAX_SPAN_MS) {
+        addPresent();
+        return points;
       }
     } else {
-      // 超长跨度只为出现过的日期建桶，与 all 分支一致。
-      for (const day of Array.from(new Set(presentDayKeys)).sort()) {
-        const date = new Date(`${day}T00:00:00`);
-        points.set(
-          day,
-          emptyPoint(day, `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`, day),
-        );
-      }
+      ({ start, end } = getRangeBounds(range, now));
     }
-    return points;
-  }
-
-  if (hourly) {
-    const today = startOfDay(now).getTime();
-    const day = range === "today" ? today : today - DAY_MS;
-    const hours = range === "today" ? now.getHours() + 1 : 24;
-    for (let hour = 0; hour < hours; hour += 1) {
-      const key = `${dateKey(day)} ${pad(hour)}`;
-      points.set(
-        key,
-        emptyPoint(
-          key,
-          `${pad(hour)}:00`,
-          `${dateKey(day)} ${pad(hour)}:00–${pad((hour + 1) % 24)}:00`,
-        ),
-      );
-    }
-  } else if (range === "all") {
-    const days = Array.from(new Set(presentDayKeys)).sort();
-    for (const day of days) {
-      const date = new Date(`${day}T00:00:00`);
-      points.set(
-        day,
-        emptyPoint(day, `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`, day),
-      );
-    }
-  } else {
-    const { start, end } = getRangeBounds(range, now);
-    for (let timestamp = start; timestamp <= end; timestamp += DAY_MS) {
+    for (let timestamp = startOfDay(new Date(start)).getTime(); timestamp <= end; timestamp += DAY_MS) {
       const key = dateKey(timestamp);
       const date = new Date(timestamp);
       points.set(
@@ -863,6 +853,57 @@ export function createTrendPoints(
         emptyPoint(key, `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`, key),
       );
     }
+    return points;
+  }
+
+  if (range === "all") {
+    addPresent();
+    return points;
+  }
+  let start: number;
+  let end: number;
+  if (range === "custom") {
+    const bounds = custom ?? {};
+    if (bounds.start === undefined || bounds.end === undefined) return points;
+    start = bounds.start;
+    end = bounds.end;
+  } else {
+    ({ start, end } = getRangeBounds(range, now));
+  }
+  const minute = granularity === "minute";
+  const anchor = minute ? floorMinute(start) : floorHour(start);
+  const last = minute ? floorMinute(end) : floorHour(end);
+  const step = minute ? MINUTE_MS : HOUR_MS;
+  // 分钟/小时刻度在超过上限的长跨度上退化为只展示出现过的桶，避免生成数万个空点。
+  if (last < anchor || (last - anchor) / step + 1 > MAX_DENSE_TREND_BUCKETS) {
+    addPresent();
+    return points;
+  }
+  if (minute) {
+    for (let timestamp = anchor; timestamp <= end; timestamp += MINUTE_MS) {
+      const key = minuteKey(timestamp);
+      const next = minuteKey(timestamp + MINUTE_MS);
+      // 桶区间文案与小时桶一致：同天右侧只带时间，跨天带完整日期。
+      const fullLabel =
+        key.slice(0, 10) === next.slice(0, 10) ? `${key}–${next.slice(11)}` : `${key}–${next}`;
+      points.set(key, emptyPoint(key, key.slice(11), fullLabel));
+    }
+    return points;
+  }
+  // 跨天的小时桶在 label 上带日期前缀，避免连续多天出现重复的 “10:00”。
+  const sameDay = dateKey(start) === dateKey(end);
+  for (let timestamp = anchor; timestamp <= end; timestamp += HOUR_MS) {
+    const key = hourKey(timestamp);
+    const date = new Date(timestamp);
+    const clock = `${pad(date.getHours())}:00`;
+    points.set(
+      key,
+      emptyPoint(
+        key,
+        sameDay ? clock : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}`,
+        `${key}:00–${pad((date.getHours() + 1) % 24)}:00`,
+      ),
+    );
   }
 
   return points;
@@ -873,23 +914,22 @@ export function buildTrend(
   range: RangeKey,
   now = new Date(),
   custom?: { start?: number; end?: number },
+  override?: TrendGranularity,
 ): TrendPoint[] {
+  const granularity = getTrendGranularity(range, custom?.start, custom?.end, override);
+  const keyOf = (timestamp: number) =>
+    granularity === "minute" ? minuteKey(timestamp) : granularity === "hour" ? hourKey(timestamp) : dateKey(timestamp);
   const points = createTrendPoints(
     range,
     now,
-    records.map((record) => dateKey(record.timestamp)),
+    records.map((record) => keyOf(record.timestamp)),
     custom,
+    granularity,
   );
-  const granularity = getTrendGranularity(range, custom?.start, custom?.end);
   const firstTokenRecords = new Map<string, UsageRecord[]>();
 
   for (const record of records) {
-    const key =
-      granularity === "minute"
-        ? minuteKey(record.timestamp)
-        : granularity === "hour"
-          ? hourKey(record.timestamp)
-          : dateKey(record.timestamp);
+    const key = keyOf(record.timestamp);
     const point = points.get(key);
     if (!point) continue;
     point.tokens += record.totalTokens;

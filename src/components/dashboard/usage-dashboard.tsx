@@ -25,7 +25,7 @@ import { MobileNavigation, MobileTabBar, Sidebar, TabletNavigation } from "@/com
 import { InstallAppButton } from "@/components/pwa/install-app-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { DashboardRoute, DashboardView, PerformanceDimension, TokensTab } from "@/lib/dashboard-url";
+import type { DashboardRoute, DashboardView, PerformanceDimension, PerformanceGranularity, TokensTab } from "@/lib/dashboard-url";
 import { formatTime, type HarnessId, type LogFilters, type RecordSortKey, type SessionSortKey, type SortOrder, type UsageQueryFilters } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 
@@ -113,9 +113,9 @@ export function UsageDashboard() {
               <div className="mb-4 flex items-center justify-between gap-3 text-[11px] text-muted-foreground"><span>{state.lastSyncedAt ? `上次同步 ${formatTime(state.lastSyncedAt)}` : "正在连接本地数据"}</span>{updating && <span className="inline-flex items-center gap-1.5"><RefreshCw className="size-3 animate-spin" />更新中</span>}</div>
               <DataNotices view={view} routeView={route.view} tokensTab={route.tokensTab} sessionOpen={route.session !== null} activeSources={activeSources} dataReady={dataReady} syncError={state.syncError} viewError={state.view.error} recordsError={state.records.error} statsError={state.stats.error} sessionsError={state.sessions.error} onRetry={usage.refresh} onOpenSettings={() => setSettingsOpen(true)} onOpenPricing={() => changeView("pricing")} />
               {state.view.loading && !view ? loadingPanel : !dataReady ? emptySnapshot : route.view === "overview" ? (
-                <OverviewPage view={view} filters={route.filters} onFiltersChange={setFilters} onLogs={drilldown} onViewTokens={(tab) => navigate({ ...route, view: "tokens", tokensTab: tab })} onViewModels={() => changeView("models")} />
+                <OverviewPage view={view} filters={route.filters} onFiltersChange={setFilters} performanceGranularity={route.performanceGranularity} onPerformanceGranularityChange={(performanceGranularity: PerformanceGranularity) => setRoute({ performanceGranularity }, false)} onLogs={drilldown} onViewTokens={(tab) => navigate({ ...route, view: "tokens", tokensTab: tab })} onViewModels={() => changeView("models")} />
               ) : route.view === "performance" ? (
-                <PerformancePage view={view} filters={route.filters} dimension={route.performanceDimension} onDimensionChange={(performanceDimension: PerformanceDimension) => setRoute({ performanceDimension }, false)} onLogs={drilldown} />
+                <PerformancePage view={view} filters={route.filters} dimension={route.performanceDimension} onDimensionChange={(performanceDimension: PerformanceDimension) => setRoute({ performanceDimension }, false)} performanceGranularity={route.performanceGranularity} onPerformanceGranularityChange={(performanceGranularity: PerformanceGranularity) => setRoute({ performanceGranularity }, false)} onLogs={drilldown} />
               ) : route.view === "tokens" ? (
                 <TokensPage view={view} tab={route.tokensTab} stats={state.stats.data} statsLoading={state.stats.loading} onTabChange={(tokensTab: TokensTab) => setRoute({ tokensTab }, false)} onLogs={drilldown} onViewDayLogs={(day) => { const start = new Date(`${day}T00:00:00`).getTime(); navigate({ ...route, view: "logs", filters: { ...route.filters, range: "custom", start, end: start + 24 * 60 * 60 * 1000 - 1 }, logs: { ...route.logs, page: 0 } }); }} />
               ) : route.view === "models" ? <ModelsPage view={view} filters={route.filters} onLogs={drilldown} /> : route.view === "sessions" ? (

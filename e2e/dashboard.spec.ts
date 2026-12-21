@@ -25,6 +25,24 @@ test("总览以速度和首 Token 为先，筛选、趋势指标与深色模式�
   await expect(page.getByRole("region", { name: "按供应商" })).toContainText("DeepSeek");
   await expect(page.getByRole("region", { name: "按 Harness" })).toContainText("Claude Code");
 
+  const performanceScale = page.getByLabel("性能趋势刻度");
+  await expect(performanceScale).toContainText("自动 · 按小时");
+  await expect(page.getByRole("region", { name: "用量趋势" })).toContainText("自动 · 按小时");
+  await performanceScale.click();
+  await page.getByRole("option", { name: "按分钟", exact: true }).click();
+  await expect.poll(() => requests.some((url) =>
+    url.pathname === "/api/usage/trend" &&
+    url.searchParams.get("granularity") === "minute" &&
+    url.searchParams.get("range") === "today",
+  )).toBe(true);
+  await expect(performanceScale).toContainText("按分钟");
+  await expect(page).toHaveURL(/granularity=minute/);
+  // 性能趋势的显式刻度不影响同一视图里的用量趋势。
+  await expect(page.getByRole("region", { name: "用量趋势" })).toContainText("自动 · 按小时");
+  const performanceRegion = page.getByRole("region", { name: "性能趋势" });
+  await expect(performanceRegion).not.toContainText("正在加载");
+  await expect(performanceRegion.locator(".recharts-wrapper").first()).toBeVisible();
+
   await page.getByLabel("Harness 筛选").first().click();
   await page.getByRole("option", { name: /DeepSeek Harness/ }).click();
   await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/query" && url.searchParams.get("harness") === "dsh")).toBe(true);
@@ -124,7 +142,7 @@ test("速度与首字列在窄屏下始终展示", async ({ page }) => {
 });
 
 test("性能页切换维度并展示排行和样本表格", async ({ page }) => {
-  await mockUsageApi(page);
+  const requests = await mockUsageApi(page);
   await page.goto("/?view=performance&range=7d");
   await expect(page.getByRole("heading", { name: "性能", exact: true })).toBeVisible();
   await expect(page.getByRole("tab", { name: "模型", exact: true })).toHaveAttribute("aria-selected", "true");
@@ -132,9 +150,22 @@ test("性能页切换维度并展示排行和样本表格", async ({ page }) => 
   await expect(page.getByRole("region", { name: "首 Token 排行" })).toBeVisible();
   await expect(page.getByRole("region", { name: "性能分组表" })).toContainText("速度样本");
 
+  const scale = page.getByLabel("性能趋势刻度");
+  await expect(scale).toContainText("自动 · 按日期");
+  await scale.click();
+  await page.getByRole("option", { name: "按小时", exact: true }).click();
+  await expect.poll(() => requests.some((url) =>
+    url.pathname === "/api/usage/trend" &&
+    url.searchParams.get("granularity") === "hour" &&
+    url.searchParams.get("range") === "7d",
+  )).toBe(true);
+  await expect(scale).toContainText("按小时");
+  await expect(page).toHaveURL(/granularity=hour/);
+
   await page.getByRole("tab", { name: "Harness", exact: true }).click();
   await expect(page).toHaveURL(/view=performance/);
   await expect(page).toHaveURL(/dimension=harness/);
+  await expect(page).toHaveURL(/granularity=hour/);
   await expect(page.getByRole("region", { name: "输出速度排行" })).toContainText("DeepSeek Harness");
   const firstLogs = page.getByRole("region", { name: "性能分组表" }).getByRole("button", { name: "日志" }).first();
   await firstLogs.click();

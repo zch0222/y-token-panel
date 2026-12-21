@@ -4,6 +4,7 @@ import type {
   RecordSortKey,
   SessionListQuery,
   SortOrder,
+  TrendGranularity,
   UsageQueryFilters,
   UsageRecordFilters,
   UsageRecordsPage,
@@ -11,6 +12,7 @@ import type {
   UsageSessionsView,
   UsageStatsView,
   UsageSyncResult,
+  UsageTrendView,
   UsageView,
 } from "@/lib/usage";
 
@@ -34,6 +36,19 @@ export async function fetchUsageView(filters: UsageQueryFilters): Promise<UsageV
   const response = await fetch(`/api/usage/query?${usageQuerySearch(filters)}`, { cache: "no-store" });
   if (!response.ok) throw new Error("读取用量统计失败");
   return (await response.json()) as UsageView;
+}
+
+export async function fetchUsageTrend(
+  filters: UsageQueryFilters,
+  granularity: TrendGranularity,
+  signal?: AbortSignal,
+): Promise<UsageTrendView> {
+  const response = await fetch(`/api/usage/trend?${usageQuerySearch(filters, { granularity })}`, {
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) throw new Error("读取趋势数据失败");
+  return (await response.json()) as UsageTrendView;
 }
 
 export async function fetchUsageRecordsPage(

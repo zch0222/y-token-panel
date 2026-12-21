@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import type { UsageRecord, UsageResponse } from "@/lib/usage";
 import { getUsageStore } from "@/lib/usage-store";
 import { GET as queryUsageView } from "@/app/api/usage/query/route";
+import { GET as queryUsageTrend } from "@/app/api/usage/trend/route";
 import { GET as queryUsageStats } from "@/app/api/usage/stats/route";
 import { GET as queryUsageRecords } from "@/app/api/usage/records/route";
 import { GET as queryRecordDetail } from "@/app/api/usage/records/detail/route";
@@ -137,6 +138,48 @@ describe("M6 查询 API", () => {
     );
     expect(inverted.status).toBe(400);
     expect(await inverted.json()).toEqual({ error: "自定义时间段 start 需早于 end" });
+  });
+
+  it("趋势接口支持显式分钟刻度，缺省保持自动口径，非法刻度返回 400", async () => {
+    const requestedAt = new Date();
+    const minuteResponse = await queryUsageTrend(
+      new Request("http://localhost/api/usage/trend?range=today&harness=all&granularity=minute"),
+    );
+    expect(minuteResponse.status).toBe(200);
+    expect(minuteResponse.headers.get("Cache-Control")).toBe("no-store");
+    expect(minuteResponse.headers.get("X-Usage-Revision")).toBe("1");
+    const minute = (await minuteResponse.json()) as {
+      revision: number;
+      snapshotAvailable: boolean;
+      granularity: string;
+      trend: Array<{ key: string; label: string; fullLabel: string; requests: number }>;
+    };
+    expect(minute.revision).toBe(1);
+    expect(minute.snapshotAvailable).toBe(true);
+    expect(minute.granularity).toBe("minute");
+    // 今天 00:00 到当前分钟逐分钟铺桶；请求恰好跨分钟时允许比请求时刻多一个桶。
+    const minimumBuckets = requestedAt.getHours() * 60 + requestedAt.getMinutes() + 1;
+    expect(minute.trend.length).toBeGreaterThanOrEqual(minimumBuckets);
+    expect(minute.trend.length).toBeLessThanOrEqual(minimumBuckets + 1);
+    expect(minute.trend[0].key).toMatch(/^\d{4}-\d{2}-\d{2} 00:00$/);
+    expect(minute.trend[0]).toMatchObject({ label: "00:00" });
+    expect(minute.trend.reduce((sum, point) => sum + point.requests, 0)).toBe(2);
+    expect(minute.trend.some((point) => point.requests > 0 && point.key.endsWith(":00") === false)).toBe(true);
+
+    const autoResponse = await queryUsageTrend(
+      new Request("http://localhost/api/usage/trend?range=today&harness=all"),
+    );
+    expect(autoResponse.status).toBe(200);
+    const auto = (await autoResponse.json()) as { granularity: string; trend: unknown[] };
+    expect(auto.granularity).toBe("hour");
+    expect(auto.trend.length).toBeGreaterThanOrEqual(requestedAt.getHours() + 1);
+    expect(auto.trend.length).toBeLessThanOrEqual(requestedAt.getHours() + 2);
+
+    const bad = await queryUsageTrend(
+      new Request("http://localhost/api/usage/trend?range=today&granularity=second"),
+    );
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: "granularity 参数非法" });
   });
 
   it("日志分页受控且页大小钳制，非法页码返回 400", async () => {

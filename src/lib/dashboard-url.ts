@@ -10,6 +10,7 @@ import {
   type RecordSortKey,
   type SessionSortKey,
   type SortOrder,
+  type TrendGranularity,
   type UsageQueryFilters,
 } from "@/lib/usage";
 
@@ -27,11 +28,14 @@ export type DashboardView =
   | "dsh";
 export type PerformanceDimension = "model" | "provider" | "harness";
 export type TokensTab = "provider" | "harness" | "project" | "calendar";
+/** 性能趋势刻度：auto 沿用范围自适应，其余为显式聚合粒度。 */
+export type PerformanceGranularity = "auto" | TrendGranularity;
 
 export interface DashboardRoute {
   view: DashboardView;
   filters: UsageQueryFilters;
   performanceDimension: PerformanceDimension;
+  performanceGranularity: PerformanceGranularity;
   tokensTab: TokensTab;
   logs: {
     sort: RecordSortKey;
@@ -54,6 +58,7 @@ export const DEFAULT_ROUTE: DashboardRoute = {
   view: "overview",
   filters: DEFAULT_USAGE_FILTERS,
   performanceDimension: "model",
+  performanceGranularity: "auto",
   tokensTab: "provider",
   logs: { sort: "timestamp", order: "desc", page: 0, pageSize: 20 },
   sessions: { sort: "lastActive", order: "desc", page: 0, pageSize: 20 },
@@ -76,6 +81,7 @@ const RECORD_SORT_KEYS = new Set<RecordSortKey>([
   "status",
 ]);
 const PERFORMANCE_DIMENSIONS = new Set<PerformanceDimension>(["model", "provider", "harness"]);
+const PERFORMANCE_GRANULARITIES = new Set<PerformanceGranularity>(["auto", "minute", "hour", "day"]);
 const TOKENS_TABS = new Set<TokensTab>(["provider", "harness", "project", "calendar"]);
 const SESSION_SORT_KEYS = new Set<SessionSortKey>([
   "lastActive",
@@ -155,6 +161,7 @@ function copyRoute(route: DashboardRoute): DashboardRoute {
     view: route.view,
     filters: { ...route.filters },
     performanceDimension: route.performanceDimension,
+    performanceGranularity: route.performanceGranularity,
     tokensTab: route.tokensTab,
     logs: { ...route.logs },
     sessions: { ...route.sessions },
@@ -193,10 +200,13 @@ export function parseDashboardRoute(search: string): DashboardRoute {
   const page = Number(params.get("page") ?? "0");
   const pageSize = Number(params.get("pageSize") ?? "20");
   const status = params.get("status");
+  const granularity = params.get("granularity") as PerformanceGranularity | null;
   const isSessions = viewState.view === "sessions";
   const route: DashboardRoute = {
     ...copyRoute(DEFAULT_ROUTE),
     ...viewState,
+    performanceGranularity:
+      granularity !== null && PERFORMANCE_GRANULARITIES.has(granularity) ? granularity : "auto",
     filters: parseFilters(params),
     logs: {
       sort: !isSessions && sort !== null && RECORD_SORT_KEYS.has(sort as RecordSortKey) ? sort as RecordSortKey : "timestamp",
@@ -245,6 +255,9 @@ export function serializeDashboardRoute(route: DashboardRoute): string {
   if (filters.billing !== defaults.billing) params.set("billing", filters.billing);
   if (route.view === "performance" && route.performanceDimension !== "model") {
     params.set("dimension", route.performanceDimension);
+  }
+  if (route.performanceGranularity !== "auto") {
+    params.set("granularity", route.performanceGranularity);
   }
   if (route.view === "tokens" && route.tokensTab !== "provider") params.set("tab", route.tokensTab);
   if (route.view === "logs") {

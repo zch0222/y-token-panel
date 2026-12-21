@@ -481,6 +481,23 @@ export async function mockUsageApi(page: Page, options: UsageMockOptions = {}) {
       });
     }
     if (url.pathname === "/api/usage/query") return json(usageView);
+    if (url.pathname === "/api/usage/trend") {
+      const granularity = url.searchParams.get("granularity") ?? "hour";
+      const trend = granularity === "minute"
+        ? usageView.trend.map((point, index) => ({
+            ...point,
+            key: `2026-11-10 00:0${index}`,
+            label: `00:0${index}`,
+            fullLabel: `2026-11-10 00:0${index}–00:0${index + 1}`,
+          }))
+        : usageView.trend;
+      return json({
+        revision: usageView.revision,
+        snapshotAvailable: true,
+        granularity,
+        trend,
+      });
+    }
     if (url.pathname === "/api/usage/stats") return json(usageStats);
     if (url.pathname === "/api/usage/sessions") return json(usageSessions);
     if (url.pathname === "/api/usage/sessions/detail") {

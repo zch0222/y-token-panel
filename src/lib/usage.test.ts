@@ -276,3 +276,85 @@ describe("自定义时间段", () => {
     ).toBe("11-15 10:05–11:30");
   });
 });
+
+describe("显式趋势刻度", () => {
+  const now = new Date(2026, 10, 8, 15, 30, 0);
+
+  it("getTrendGranularity：显式 override 优先于范围自动口径", () => {
+    expect(getTrendGranularity("today", undefined, undefined, "minute")).toBe("minute");
+    expect(getTrendGranularity("yesterday", undefined, undefined, "day")).toBe("day");
+    expect(getTrendGranularity("7d", undefined, undefined, "hour")).toBe("hour");
+    expect(getTrendGranularity("all", undefined, undefined, "minute")).toBe("minute");
+    expect(
+      getTrendGranularity("custom", now.getTime() - 60_000, now.getTime(), "day"),
+    ).toBe("day");
+    // 未指定时保持原有自动分档。
+    expect(getTrendGranularity("today")).toBe("hour");
+    expect(getTrendGranularity("custom", now.getTime() - 60_000, now.getTime())).toBe("minute");
+  });
+
+  it("createTrendPoints：今天可按分钟、小时或日期铺桶", () => {
+    const minutes = createTrendPoints("today", now, [], undefined, "minute");
+    expect(minutes.size).toBe(15 * 60 + 30 + 1);
+    expect(minutes.get("2026-11-08 00:00")).toMatchObject({
+      label: "00:00",
+      fullLabel: "2026-11-08 00:00–00:01",
+    });
+    expect(minutes.get("2026-11-08 15:30")).toMatchObject({
+      label: "15:30",
+      fullLabel: "2026-11-08 15:30–15:31",
+    });
+
+    const hours = createTrendPoints("today", now, [], undefined, "hour");
+    expect(Array.from(hours.keys())).toEqual(
+      Array.from({ length: 16 }, (_, hour) => `2026-11-08 ${String(hour).padStart(2, "0")}`),
+    );
+    expect(hours.get("2026-11-08 15")).toMatchObject({ label: "15:00" });
+
+    const days = createTrendPoints("today", now, [], undefined, "day");
+    expect(Array.from(days.keys())).toEqual(["2026-11-08"]);
+    expect(days.get("2026-11-08")).toMatchObject({ label: "11/08", fullLabel: "2026-11-08" });
+  });
+
+  it("createTrendPoints：7 天显式小时刻度带日期前缀，长跨度分钟刻度只保留出现过的桶", () => {
+    const hours = createTrendPoints("7d", now, [], undefined, "hour");
+    expect(hours.size).toBe(160);
+    expect(hours.get("2026-11-02 00")).toMatchObject({ label: "11-02 00:00" });
+    expect(hours.get("2026-11-08 15")).toMatchObject({
+      label: "11-08 15:00",
+      fullLabel: "2026-11-08 15:00–16:00",
+    });
+
+    const sparseMinutes = createTrendPoints(
+      "custom",
+      now,
+      ["2026-09-02 10:05", "2026-09-01 09:00", "2026-09-02 10:05"],
+      {
+        start: new Date(2026, 8, 1, 0, 0).getTime(),
+        end: new Date(2026, 8, 30, 23, 59).getTime(),
+      },
+      "minute",
+    );
+    expect(Array.from(sparseMinutes.keys())).toEqual(["2026-09-01 09:00", "2026-09-02 10:05"]);
+    expect(sparseMinutes.get("2026-09-01 09:00")).toMatchObject({
+      label: "09-01 09:00",
+      fullLabel: "2026-09-01 09:00–09:01",
+    });
+  });
+
+  it("buildTrend：显式分钟刻度把今天的记录分到具体分钟", () => {
+    const records = [
+      record({ id: "a", timestamp: new Date(2026, 10, 8, 10, 2, 15).getTime() }),
+      record({ id: "b", timestamp: new Date(2026, 10, 8, 10, 2, 45).getTime() }),
+      record({ id: "c", timestamp: new Date(2026, 10, 8, 10, 4).getTime() }),
+      record({ id: "out", timestamp: new Date(2026, 10, 7, 23, 59).getTime() }),
+    ];
+    const trend = buildTrend(records, "today", now, undefined, "minute");
+    expect(trend).toHaveLength(15 * 60 + 30 + 1);
+    const byKey = new Map(trend.map((point) => [point.key, point]));
+    expect(trend.some((point) => point.key.startsWith("2026-11-07"))).toBe(false);
+    expect(byKey.get("2026-11-08 10:02")?.requests).toBe(2);
+    expect(byKey.get("2026-11-08 10:03")?.requests).toBe(0);
+    expect(byKey.get("2026-11-08 10:04")?.requests).toBe(1);
+  });
+});

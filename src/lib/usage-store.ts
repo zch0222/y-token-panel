@@ -22,6 +22,7 @@ import {
   buildSessionDetail,
   buildSessionsView,
   buildStatsView,
+  buildTrendSeries,
   buildUsageView,
   findAllUsageRecords,
   findUsageRecord,
@@ -30,11 +31,13 @@ import {
   type RecordRow,
 } from "@/lib/usage-query";
 import {
+  getTrendGranularity,
   HARNESS_OPTIONS,
   type HarnessId,
   type RecordSortKey,
   type SessionListQuery,
   type SortOrder,
+  type TrendGranularity,
   type UsageQueryFilters,
   type UsageRecordFilters,
   type UsageRecord,
@@ -48,6 +51,7 @@ import {
   type UsageSyncPhase,
   type UsageSyncStatus,
   type UsageFacets,
+  type UsageTrendView,
   type UsageView,
 } from "@/lib/usage";
 import {
@@ -2648,6 +2652,31 @@ export class UsageStore {
         sources,
         resolveFacets,
       });
+    });
+  }
+
+  /** 性能趋势按显式刻度查询；缺省沿用范围自适应的自动口径。 */
+  queryTrend(
+    filters: UsageQueryFilters,
+    granularityOverride?: TrendGranularity,
+    now = new Date(),
+  ): UsageTrendView {
+    return this.readTransaction(() => {
+      const status = this.getStatus();
+      const granularity = getTrendGranularity(
+        filters.range,
+        filters.start,
+        filters.end,
+        granularityOverride,
+      );
+      return {
+        revision: status.revision,
+        snapshotAvailable: status.hasSnapshot,
+        granularity,
+        trend: status.hasSnapshot
+          ? buildTrendSeries(this.db, filters, now, granularity)
+          : [],
+      };
     });
   }
 

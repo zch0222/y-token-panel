@@ -6,7 +6,7 @@ import { GroupTable } from "@/components/dashboard/widgets/group-table";
 import { KpiCard } from "@/components/dashboard/widgets/kpi-card";
 import { PerformanceTrend } from "@/components/dashboard/widgets/performance-trend";
 import { RankingBars } from "@/components/dashboard/widgets/ranking-bars";
-import type { PerformanceDimension } from "@/lib/dashboard-url";
+import type { PerformanceDimension, PerformanceGranularity } from "@/lib/dashboard-url";
 import { FIRST_TOKEN_HELP, firstTokenView, formatFirstToken, formatSpeed, MIN_RANKING_SAMPLES, SPEED_HELP, speedOf, type GroupMetric } from "@/lib/usage-metrics";
 import { formatPercent, getTrendGranularity, type SortOrder, type UsageQueryFilters, type UsageView } from "@/lib/usage";
 import { cn } from "@/lib/utils";
@@ -22,12 +22,16 @@ export function PerformancePage({
   filters,
   dimension,
   onDimensionChange,
+  performanceGranularity,
+  onPerformanceGranularityChange,
   onLogs,
 }: {
   view: UsageView;
   filters: UsageQueryFilters;
   dimension: PerformanceDimension;
   onDimensionChange: (dimension: PerformanceDimension) => void;
+  performanceGranularity: PerformanceGranularity;
+  onPerformanceGranularityChange: (granularity: PerformanceGranularity) => void;
   onLogs: (dimension: PerformanceDimension, key: string) => void;
 }) {
   const { summary } = view;
@@ -64,7 +68,7 @@ export function PerformancePage({
           <KpiCard label="首 Token P90" hint={FIRST_TOKEN_HELP} value={formatFirstToken(ftv.p90, ftv.estimated)} detail={ftv.samples > 0 ? `${ftv.samples.toLocaleString("zh-CN")} 个样本${ftv.estimated ? " · 估算口径" : ""}` : "当前来源未上报首 Token"} />
           <KpiCard label="速度样本覆盖" value={summary.requests > 0 ? formatPercent(summary.speedSamples / summary.requests) : "—"} detail={`${summary.speedSamples.toLocaleString("zh-CN")}/${summary.requests.toLocaleString("zh-CN")} 条可计算速度 · 首 Token 样本 ${ftv.samples.toLocaleString("zh-CN")}`} />
         </div>
-        <PerformanceTrend data={view.trend} caliber={ftv.estimated ? "estimated" : "precise"} granularity={getTrendGranularity(filters.range, filters.start, filters.end)} />
+        <PerformanceTrend data={view.trend} caliber={ftv.estimated ? "estimated" : "precise"} autoGranularity={getTrendGranularity(filters.range, filters.start, filters.end)} granularitySetting={performanceGranularity} onGranularityChange={onPerformanceGranularityChange} filters={filters} dataRevision={view.revision} />
         <div className="grid items-stretch gap-5 xl:grid-cols-2">
           <RankingBars title="输出速度排行" ariaLabel="输出速度排行" items={speedRows.map((row) => ({ key: row.key, label: <DimensionLabel dimension={dimension} value={row.key} />, value: speedOf(row) ?? 0, valueText: formatSpeed(speedOf(row)), hint: `${row.speedSamples} 个样本` }))} />
           <RankingBars title="首 Token 排行（P50，越短越好）" ariaLabel="首 Token 排行" items={firstRows.map((row) => { const value = firstTokenView(row).p50 ?? 0; return { key: row.key, label: <DimensionLabel dimension={dimension} value={row.key} />, value, valueText: formatFirstToken(value, firstTokenView(row).estimated), hint: `${firstTokenView(row).samples} 个样本` }; })} />

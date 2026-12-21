@@ -22,6 +22,7 @@ import {
   MAX_RECORDS_PAGE_SIZE,
   parseSessionQueryParams,
   parseUsageQueryParams,
+  parseUsageTrendQueryParams,
 } from "@/lib/usage-query";
 import { UsageStore } from "@/lib/usage-store";
 
@@ -559,6 +560,77 @@ describe("UsageStore 聚合查询与 JS 口径一致性", () => {
         tokens: expectedTrend[index].tokens,
       });
     }
+  });
+
+  it("显式分钟/小时/日期刻度与 JS 管线逐字段一致，且不影响自动视图", () => {
+    const store = openStore();
+    const records = [...generateRecords(300, 20261109), ...todayFirstTokenRecords()];
+    const storedRecords = commitRecords(store, records);
+    const now = new Date(2026, 10, 8, 15, 30, 0);
+    const filters: UsageQueryFilters = {
+      range: "today",
+      harness: "all",
+      project: "all",
+      provider: "all",
+      model: "all",
+      billing: "all",
+    };
+    const expectedRecords = filterUsageRecords(
+      storedRecords,
+      "today",
+      "all",
+      "all",
+      "all",
+      now,
+    );
+    const autoBefore = store.queryView(filters, now).trend;
+
+    for (const granularity of ["minute", "hour", "day"] as const) {
+      const result = store.queryTrend(filters, granularity, now);
+      const expectedTrend = buildTrend(expectedRecords, "today", now, undefined, granularity);
+      expect(result.snapshotAvailable).toBe(true);
+      expect(result.granularity).toBe(granularity);
+      expect(result.trend.length).toBe(expectedTrend.length);
+      expect(result.trend.length).toBeGreaterThan(0);
+      for (let index = 0; index < expectedTrend.length; index += 1) {
+        const actual = result.trend[index];
+        const expected = expectedTrend[index];
+        expect(actual.key).toBe(expected.key);
+        expect(actual.label).toBe(expected.label);
+        expect(actual.fullLabel).toBe(expected.fullLabel);
+        expect(actual.requests).toBe(expected.requests);
+        expect(actual.tokens).toBe(expected.tokens);
+        expect(actual.credits).toBeCloseTo(expected.credits, 8);
+        expect(actual.inputTokens).toBe(expected.inputTokens);
+        expect(actual.outputTokens).toBe(expected.outputTokens ?? 0);
+        expect(actual.cacheReadTokens).toBe(expected.cacheReadTokens);
+        expect(actual.cacheableInputTokens).toBe(expected.cacheableInputTokens);
+        expect(actual.cacheRate).toBeCloseTo(expected.cacheRate, 12);
+        expect(actual.speedOutputTokens).toBe(expected.speedOutputTokens);
+        expect(actual.speedDurationMs).toBeCloseTo(expected.speedDurationMs, 6);
+        expect(actual.firstTokenMedianMs).toBe(expected.firstTokenMedianMs);
+        expect(actual.estFirstTokenMedianMs).toBe(expected.estFirstTokenMedianMs);
+      }
+    }
+
+    // 显式刻度只影响趋势查询，主视图（含用量趋势）仍保持自动口径。
+    expect(store.queryView(filters, now).trend).toEqual(autoBefore);
+  });
+
+  it("parseUsageTrendQueryParams：缺省自动，合法刻度解析，非法刻度或筛选返回错误", () => {
+    const missing = parseUsageTrendQueryParams(new URLSearchParams("range=today"));
+    expect(missing.ok && missing.value.granularity).toBeUndefined();
+    const minute = parseUsageTrendQueryParams(
+      new URLSearchParams("range=7d&harness=claude&granularity=minute"),
+    );
+    expect(minute.ok && minute.value.granularity).toBe("minute");
+    expect(minute.ok && minute.value.filters.harness).toBe("claude");
+    const bad = parseUsageTrendQueryParams(new URLSearchParams("range=today&granularity=second"));
+    expect(bad).toEqual({ ok: false, error: "granularity 参数非法" });
+    const badRange = parseUsageTrendQueryParams(
+      new URLSearchParams("range=someDay&granularity=minute"),
+    );
+    expect(badRange).toEqual({ ok: false, error: "range 参数非法" });
   });
 
   it("分页覆盖全部筛选记录且无重复，越界页码与页大小被钳制", () => {

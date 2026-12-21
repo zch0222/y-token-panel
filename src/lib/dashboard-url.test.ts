@@ -11,6 +11,7 @@ function route(overrides: Partial<DashboardRoute> = {}): DashboardRoute {
     view: overrides.view ?? DEFAULT_ROUTE.view,
     filters: { ...DEFAULT_ROUTE.filters, ...overrides.filters },
     performanceDimension: overrides.performanceDimension ?? DEFAULT_ROUTE.performanceDimension,
+    performanceGranularity: overrides.performanceGranularity ?? DEFAULT_ROUTE.performanceGranularity,
     tokensTab: overrides.tokensTab ?? DEFAULT_ROUTE.tokensTab,
     logs: { ...DEFAULT_ROUTE.logs, ...overrides.logs },
     sessions: { ...DEFAULT_ROUTE.sessions, ...overrides.sessions },
@@ -82,6 +83,14 @@ describe("parseDashboardRoute 非法输入回落", () => {
     expect(parseDashboardRoute("view=tokens&tab=calendar").tokensTab).toBe("calendar");
     expect(parseDashboardRoute("view=tokens&tab=bad").tokensTab).toBe("provider");
   });
+
+  it("性能趋势刻度独立校验，缺省自动", () => {
+    expect(parseDashboardRoute("view=overview").performanceGranularity).toBe("auto");
+    expect(parseDashboardRoute("view=overview&granularity=minute").performanceGranularity).toBe("minute");
+    expect(parseDashboardRoute("view=performance&granularity=hour").performanceGranularity).toBe("hour");
+    expect(parseDashboardRoute("view=overview&granularity=day").performanceGranularity).toBe("day");
+    expect(parseDashboardRoute("view=overview&granularity=second").performanceGranularity).toBe("auto");
+  });
 });
 
 describe("serializeDashboardRoute", () => {
@@ -101,6 +110,7 @@ describe("serializeDashboardRoute", () => {
       route({
         view: "performance",
         performanceDimension: "harness",
+        performanceGranularity: "minute",
         filters: { ...DEFAULT_ROUTE.filters, range: "7d", harness: "claude", provider: "Anthropic", billing: "unbilled" },
       }),
       route({ view: "tokens", tokensTab: "calendar" }),

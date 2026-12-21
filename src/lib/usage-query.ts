@@ -26,6 +26,7 @@ import {
   type GroupStat,
   type HarnessFilter,
   type HarnessId,
+  type TrendGranularity,
   type TrendPoint,
   type BreakdownRow,
   type UsageBucketStat,
@@ -658,8 +659,7 @@ function queryGroupsAndSummary(
 }
 
 /** 与 buildTrend 相同的空桶 + 本地时区分桶；聚合值来自 SQL GROUP BY。 */
-function trendBucketFormat(filters: UsageQueryFilters): string {
-  const granularity = getTrendGranularity(filters.range, filters.start, filters.end);
+function trendBucketFormat(granularity: TrendGranularity): string {
   return granularity === "minute" ? "%Y-%m-%d %H:%M" : granularity === "hour" ? "%Y-%m-%d %H" : "%Y-%m-%d";
 }
 
@@ -667,9 +667,10 @@ function queryTrend(
   db: DatabaseSync,
   filters: UsageQueryFilters,
   now: Date,
+  granularity: TrendGranularity,
   firstTokenByBucket: Map<string, FirstTokenStats>,
 ): TrendPoint[] {
-  const bucketFormat = trendBucketFormat(filters);
+  const bucketFormat = trendBucketFormat(granularity);
   const { where, params } = filterSql(filters, now);
   const rows = db
     .prepare(
@@ -699,7 +700,7 @@ function queryTrend(
   const points = createTrendPoints(filters.range, now, rows.map((row) => row.bucket), {
     start: filters.start,
     end: filters.end,
-  });
+  }, granularity);
   for (const row of rows) {
     const point = points.get(row.bucket);
     if (!point) continue;
@@ -856,7 +857,8 @@ export function buildUsageView(
   }
 
   const { where, params } = filterSql(filters, now);
-  const bucketFormat = trendBucketFormat(filters);
+  const granularity = getTrendGranularity(filters.range, filters.start, filters.end);
+  const bucketFormat = trendBucketFormat(granularity);
   // 单趟首字扫描同时产出 overall、四维分组与趋势桶统计；4 条 GROUP BY 产出 groups 与 summary。
   const firstToken = queryAllFirstTokenStats(db, where, params, bucketFormat);
   const { groups, summary } = queryGroupsAndSummary(db, where, params, firstToken);
@@ -884,7 +886,7 @@ export function buildUsageView(
     skippedFiles,
     summary,
     todaySummary: reuseToday ? summary : querySummarySingle(db, todaySql.where, todaySql.params),
-    trend: queryTrend(db, filters, now, firstToken.byBucket),
+    trend: queryTrend(db, filters, now, granularity, firstToken.byBucket),
     groups,
     facets: context.resolveFacets
       ? context.resolveFacets(filters)
@@ -892,6 +894,24 @@ export function buildUsageView(
     filteredCount: summary.requests,
     breakdown: queryBreakdown(db, where, params),
   };
+}
+
+/** 按指定刻度（缺省按跨度自动）构建性能趋势数据；与 buildUsageView 的自动口径互不影响。 */
+export function buildTrendSeries(
+  db: DatabaseSync,
+  filters: UsageQueryFilters,
+  now: Date,
+  granularityOverride?: TrendGranularity,
+): TrendPoint[] {
+  const granularity = getTrendGranularity(
+    filters.range,
+    filters.start,
+    filters.end,
+    granularityOverride,
+  );
+  const { where, params } = filterSql(filters, now);
+  const firstToken = queryAllFirstTokenStats(db, where, params, trendBucketFormat(granularity));
+  return queryTrend(db, filters, now, granularity, firstToken.byBucket);
 }
 
 /** 日×模型透视的最大天数；超出时保留最近日期（单日行不切断）。约一年窗口。 */
@@ -1420,6 +1440,32 @@ export function parseUsageQueryParams(searchParams: URLSearchParams): ParseUsage
   return { ok: true, value: { filters, page, pageSize, sort, order } };
 }
 
+export interface ParseUsageTrendQueryResult {
+  ok: true;
+  value: { filters: UsageQueryFilters; granularity?: TrendGranularity };
+}
+
+const TREND_GRANULARITY_VALUES = new Set<string>(["minute", "hour", "day"]);
+
+/** 性能趋势查询参数：复用全局筛选解析，并校验可选的显式刻度。 */
+export function parseUsageTrendQueryParams(
+  searchParams: URLSearchParams,
+): ParseUsageTrendQueryResult | { ok: false; error: string } {
+  const parsed = parseUsageQueryParams(searchParams);
+  if (!parsed.ok) return parsed;
+  const raw = searchParams.get("granularity");
+  if (raw === null || raw === "") {
+    return { ok: true, value: { filters: parsed.value.filters } };
+  }
+  if (!TREND_GRANULARITY_VALUES.has(raw)) {
+    return { ok: false, error: "granularity 参数非法" };
+  }
+  return {
+    ok: true,
+    value: { filters: parsed.value.filters, granularity: raw as TrendGranularity },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 会话维度：会话列表（受全局筛选影响，聚合只计命中记录）与会话详情（整会话）。
 // ---------------------------------------------------------------------------
@@ -1913,4 +1959,3 @@ export function parseSessionQueryParams(
     },
   };
 }
-

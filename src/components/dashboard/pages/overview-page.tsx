@@ -8,6 +8,7 @@ import { KpiCard } from "@/components/dashboard/widgets/kpi-card";
 import { PerformanceTrend } from "@/components/dashboard/widgets/performance-trend";
 import { UsageTrend } from "@/components/dashboard/widgets/usage-trend";
 import { Button } from "@/components/ui/button";
+import type { PerformanceGranularity } from "@/lib/dashboard-url";
 import { CACHE_RATE_HELP, FIRST_TOKEN_HELP, firstTokenView, formatCost, formatFirstToken, formatSpeed, SPEED_HELP, speedOf, type GroupMetric } from "@/lib/usage-metrics";
 import { formatCompact, formatPercent, getTrendGranularity, type SortOrder, type UsageQueryFilters, type UsageView } from "@/lib/usage";
 
@@ -15,6 +16,8 @@ export function OverviewPage({
   view,
   filters,
   onFiltersChange,
+  performanceGranularity,
+  onPerformanceGranularityChange,
   onLogs,
   onViewTokens,
   onViewModels,
@@ -22,6 +25,8 @@ export function OverviewPage({
   view: UsageView;
   filters: UsageQueryFilters;
   onFiltersChange: (filters: UsageQueryFilters) => void;
+  performanceGranularity: PerformanceGranularity;
+  onPerformanceGranularityChange: (granularity: PerformanceGranularity) => void;
   onLogs: (dimension: "model" | "provider" | "harness" | "project", key: string) => void;
   onViewTokens: (tab: "provider" | "harness") => void;
   onViewModels: () => void;
@@ -45,7 +50,7 @@ export function OverviewPage({
       ) : (
         <>
           <div className="grid items-stretch gap-5 xl:grid-cols-2">
-            <PerformanceTrend data={view.trend} caliber={ftv.estimated ? "estimated" : "precise"} granularity={getTrendGranularity(filters.range, filters.start, filters.end)} />
+            <PerformanceTrend data={view.trend} caliber={ftv.estimated ? "estimated" : "precise"} autoGranularity={getTrendGranularity(filters.range, filters.start, filters.end)} granularitySetting={performanceGranularity} onGranularityChange={onPerformanceGranularityChange} filters={filters} dataRevision={view.revision} />
             <UsageTrend data={view.trend} summary={summary} granularity={getTrendGranularity(filters.range, filters.start, filters.end)} />
           </div>
           <div className="grid items-stretch gap-5 xl:grid-cols-2">
