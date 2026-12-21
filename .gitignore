@@ -22,6 +22,11 @@
 # production
 /build
 
+# Tauri build output and staged Next.js runtime
+/src-tauri/target/
+/src-tauri/gen/
+/src-tauri/resources/server/
+
 # misc
 .DS_Store
 *.pem

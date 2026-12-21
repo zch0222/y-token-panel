@@ -1,0 +1,21 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Y Token Panel",
+  "version": "../package.json",
+  "identifier": "com.ytokenpanel.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:29317",
+    "beforeBuildCommand": "node scripts/build-desktop.mjs"
+  },
+  "app": {
+    "windows": []
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["../src/app/favicon.ico", "../public/icons/icon-512.png"],
+    "resources": {
+      "resources/": "runtime/"
+    }
+  }
+}

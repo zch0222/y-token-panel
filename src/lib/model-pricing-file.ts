@@ -83,10 +83,11 @@ export function emptyModelPricingFile(): ModelPricingFile {
 
 /** 读取本地覆盖文件；不存在时返回默认空文件但不主动创建，避免扫描 worker 写用户目录。 */
 export function readModelPricingFile(filePath = getModelPricingFilePath()): ModelPricingFile {
-  if (!existsSync(filePath)) return emptyModelPricingFile();
+  // 用户目录中的运行时配置不应被追踪进 standalone 包。
+  if (!existsSync(/* turbopackIgnore: true */ filePath)) return emptyModelPricingFile();
   let parsed: Partial<ModelPricingFile>;
   try {
-    parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<ModelPricingFile>;
+    parsed = JSON.parse(readFileSync(/* turbopackIgnore: true */ filePath, "utf8")) as Partial<ModelPricingFile>;
   } catch (error) {
     throw new Error(`无法解析模型价格覆盖文件 ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -107,7 +108,7 @@ export function writeModelPricingFile(
 /** 读取或创建覆盖文件；只有用户显式改配置/价格或执行同步时才落盘。 */
 export function loadOrCreateModelPricingFile(filePath = getModelPricingFilePath()): ModelPricingFile {
   const file = readModelPricingFile(filePath);
-  if (!existsSync(filePath)) writeModelPricingFile(file, filePath);
+  if (!existsSync(/* turbopackIgnore: true */ filePath)) writeModelPricingFile(file, filePath);
   return file;
 }
 

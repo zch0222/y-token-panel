@@ -24,6 +24,22 @@ npm run dev
 
 打开 <http://127.0.0.1:29317>。
 
+## Tauri 2 桌面版
+
+在目标系统上安装 Node.js 22.18+、Rust stable 和 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。Windows 构建需要 MSVC、Windows SDK 和 WebView2。运行 `npm install` 后可使用以下命令。
+
+| 命令 | 用途 |
+| --- | --- |
+| `npm run desktop:dev` | 自动启动 Next 开发服务器并打开桌面窗口，需空出 29317 端口 |
+| `npm run desktop:build` | 构建当前平台的发布包。Windows 安装程序位于 `src-tauri/target/release/bundle/nsis/` |
+| `npm run desktop:test` | 构建后用临时数据库检查打包的本地服务、静态资源和扫描 worker |
+
+发布包包含构建机的 Node 运行时、Next standalone 服务和静态资源，用户无需安装 Node。离线构建可用 `NODE_LICENSE_PATH` 指向对应版本的 Node LICENSE。发布时请分发安装包，单独复制主程序会缺少运行资源。
+
+桌面版优先监听 `127.0.0.1:29318`，端口被占用时自动分配空闲端口。显示偏好按端口保存。重复启动会激活已有窗口，退出时关闭本地服务。云同步服务仍需独立部署。
+
+发布版的 `usage.sqlite` 和 `cloud/identity.json` 默认位于系统的应用本地数据目录（Windows 为 `%LOCALAPPDATA%\com.ytokenpanel.desktop`）。可分别设置 `USAGE_DB_PATH` 和 `CLOUD_IDENTITY_PATH` 指定绝对路径，请为身份文件单独使用子目录。开发版沿用项目的 `.data` 目录。
+
 ## 数据源
 
 默认读取：

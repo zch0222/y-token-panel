@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { isDesktopApp } from "@/lib/desktop";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -87,6 +88,11 @@ const manualSteps: Record<BrowserPlatform, string[]> = {
 };
 
 export function InstallAppButton() {
+  const desktop = useSyncExternalStore(emptySubscription, isDesktopApp, () => true);
+  return desktop ? null : <BrowserInstallAppButton />;
+}
+
+function BrowserInstallAppButton() {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const standaloneInstalled = useSyncExternalStore(

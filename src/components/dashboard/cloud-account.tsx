@@ -20,6 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { isDesktopApp } from "@/lib/desktop";
 import type { CloudLoginStatus, CloudSyncStatus } from "@/lib/cloud/types";
 
 const OPEN_STATUS_POLL_MS = 10_000;
@@ -197,7 +198,8 @@ export function CloudAccountButton() {
   const startLogin = async () => {
     setError(null);
     setBusy("login");
-    const popup = window.open("", "_blank");
+    // 桌面端由 Tauri 将实际确认链接交给系统浏览器，无需预开空白页。
+    const popup = isDesktopApp() ? null : window.open("", "_blank");
     popupRef.current = popup;
     try {
       const login = await cloudRequest<CloudLoginStatus>("/api/cloud/login", "POST");

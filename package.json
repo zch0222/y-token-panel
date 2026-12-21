@@ -6,6 +6,10 @@
     "dev": "next dev --hostname 127.0.0.1 --port 29317",
     "build": "next build",
     "start": "next start --hostname 127.0.0.1 --port 29317",
+    "tauri": "tauri",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build",
+    "desktop:test": "node scripts/test-desktop.mjs",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -34,6 +38,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.0",
     "@tailwindcss/turbopack": "^4",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^22.20.5",
     "@types/pg": "8.23.1",
     "@types/react": "^19",
