@@ -40,8 +40,6 @@ const optionalColumns = [
 ] as const;
 const responsiveColumns = [
   { id: "project", label: "项目" },
-  { id: "speed", label: "速度" },
-  { id: "firstToken", label: "首字" },
 ] as const;
 type OptionalColumn = (typeof optionalColumns)[number]["id"];
 type ResponsiveColumn = (typeof responsiveColumns)[number]["id"];
@@ -161,15 +159,15 @@ export function RequestLogView({
       </div>
 
       <div className="hidden md:block">
-        <Table className="table-fixed tabular-nums">
+        <Table className="min-w-[900px] table-fixed tabular-nums">
           <TableHeader>
             <TableRow className="bg-muted/20 hover:bg-muted/20">
               {sortable("时间", "timestamp", "w-[112px] pl-5")}
               {sortable("模型 / 来源", "model")}
               {sortable("项目", "project", visible.includes("project") ? "w-[15%]" : "hidden w-[15%] xl:table-cell")}
               {sortable("Tokens", "totalTokens", "w-[100px]")}
-              {sortable("速度", "speed", visible.includes("speed") ? "w-[100px]" : "hidden w-[100px] xl:table-cell")}
-              {sortable("首字", "firstToken", visible.includes("firstToken") ? "w-[90px]" : "hidden w-[90px] xl:table-cell", "asc")}
+              {sortable("速度", "speed", "w-[100px]")}
+              {sortable("首字", "firstToken", "w-[90px]", "asc")}
               {sortable("成本 / Credits", "costUsd", "w-[130px]")}
               {visible.includes("provider") && <TableHead className="w-28 text-xs font-normal text-muted-foreground">供应商</TableHead>}
               {visible.includes("input") && sortable("输入", "inputTokens", "w-24")}
@@ -187,8 +185,8 @@ export function RequestLogView({
                   <TableCell><div className="flex min-w-0 items-center gap-2"><HarnessIcon id={record.harness} size={32} /><div className="min-w-0"><div className="truncate text-xs font-medium" title={record.model}>{record.model}</div><div className="mt-0.5 truncate text-[10px] text-muted-foreground">{getHarnessLabel(record.harness)}<span className={visible.includes("project") ? "hidden" : "xl:hidden"}> · {record.project}</span></div></div></div></TableCell>
                   <TableCell className={visible.includes("project") ? "truncate text-xs" : "hidden truncate text-xs xl:table-cell"} title={record.project}>{record.project}</TableCell>
                   <TableCell className="text-right text-xs font-medium" title={record.hasTokenUsage ? `输入 ${record.inputTokens.toLocaleString("zh-CN")} · 输出 ${record.outputTokens.toLocaleString("zh-CN")}` : "未上报"}>{record.hasTokenUsage ? formatCompact(record.totalTokens) : "—"}</TableCell>
-                  <TableCell className={visible.includes("speed") ? "text-right text-xs" : "hidden text-right text-xs xl:table-cell"}>{requestSpeedText(record)}</TableCell>
-                  <TableCell className={visible.includes("firstToken") ? "text-right text-xs" : "hidden text-right text-xs xl:table-cell"}>{requestFirstTokenText(record)}</TableCell>
+                  <TableCell className="text-right text-xs">{requestSpeedText(record)}</TableCell>
+                  <TableCell className="text-right text-xs">{requestFirstTokenText(record)}</TableCell>
                   <TableCell className="text-right text-xs"><div>{formatUsdCost(record.totalCostUsd)}</div><div className="mt-0.5 text-[10px] text-muted-foreground">{record.billable === false ? "未计费" : formatCredits(record.credits, record.hasCredit)}</div></TableCell>
                   {visible.includes("provider") && <TableCell className="truncate text-xs" title={record.provider}>{record.provider}</TableCell>}
                   {visible.includes("input") && <TableCell className="text-right text-xs">{record.hasTokenUsage ? formatCompact(record.inputTokens) : "—"}</TableCell>}

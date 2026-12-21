@@ -112,15 +112,15 @@ test("请求日志全量排序、分页、局部筛选、详情和导出共用�
   expect(exported?.searchParams.get("order")).toBe("asc");
 });
 
-test("窄屏下首字列默认隐藏，可从列管理选回", async ({ page }) => {
+test("速度与首字列在窄屏下始终展示", async ({ page }) => {
   await mockUsageApi(page);
   await page.setViewportSize({ width: 1000, height: 900 });
   await page.goto("/?view=logs");
-  const firstTokenHeader = page.getByRole("button", { name: "首字 排序" });
-  await expect(firstTokenHeader).toBeHidden();
+  await expect(page.getByRole("button", { name: "速度 排序" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "首字 排序" })).toBeVisible();
   await page.getByRole("button", { name: "列与密度" }).click();
-  await page.getByRole("menuitemcheckbox", { name: "首字" }).click();
-  await expect(firstTokenHeader).toBeVisible();
+  await expect(page.getByRole("menuitemcheckbox", { name: "速度" })).toHaveCount(0);
+  await expect(page.getByRole("menuitemcheckbox", { name: "首字" })).toHaveCount(0);
 });
 
 test("性能页切换维度并展示排行和样本表格", async ({ page }) => {
