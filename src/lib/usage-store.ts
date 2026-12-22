@@ -8,7 +8,10 @@ import {
   calculateUsageCost,
   createModelPricingResolver,
   validatePricingEntry,
+  normalizeModelIdForPricing,
+  normalizeModelPricingBinding,
   normalizePricingEntry,
+  type ModelPricingBinding,
   type ModelPricingInfo,
   type ModelPricingResolver,
 } from "@/lib/model-pricing";
@@ -16,6 +19,7 @@ import {
   deleteModelPricingInFile,
   readModelPricingFile,
   updateModelPricingInFile,
+  writeModelPricingFile,
 } from "@/lib/model-pricing-file";
 import {
   buildRecordsPage,
@@ -96,6 +100,17 @@ interface StatusRow {
 interface SnapshotRow {
   response_json: string;
   revision: number;
+}
+
+interface UsageCostRow {
+  id: number;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  cache_creation_1h_tokens: number;
+  input_token_semantics: "fresh" | "total";
 }
 
 /** 来源级整表重写前保留历史成本所需的已定价记录字段。 */
@@ -973,21 +988,12 @@ export class UsageStore {
          FROM usage_records
          WHERE total_cost_usd IS NULL`,
       )
-      .all() as unknown as Array<{
-      id: number;
-      model: string;
-      input_tokens: number;
-      output_tokens: number;
-      cache_read_tokens: number;
-      cache_creation_tokens: number;
-      cache_creation_1h_tokens: number;
-      input_token_semantics: "fresh" | "total";
-    }>;
+      .all() as unknown as UsageCostRow[];
     if (rows.length === 0) return 0;
     const pricing = this.pricingRows();
     if (pricing.length === 0) return 0;
     // 记录只涉及少量 distinct model；索引 + 记忆化后每模型只匹配/解析一次。
-    const resolver = createModelPricingResolver(pricing);
+    const resolver = createModelPricingResolver(pricing, readModelPricingFile().modelBindings);
 
     let updated = 0;
     const update = this.db.prepare(
@@ -1104,11 +1110,137 @@ export class UsageStore {
     }
   }
 
+  private recalculateBoundUsageCostsInTransaction(
+    sourceModelId: string,
+    pricing: ModelPricingInfo[],
+    modelBindings: ModelPricingBinding[],
+  ): number {
+    const sourceId = normalizeModelIdForPricing(sourceModelId);
+    const models = this.db
+      .prepare("SELECT DISTINCT model FROM usage_records")
+      .all() as unknown as Array<{ model: string }>;
+    const matchingModels = models
+      .map((row) => row.model)
+      .filter((model) => normalizeModelIdForPricing(model) === sourceId);
+    if (matchingModels.length === 0) return 0;
+
+    const resolver = createModelPricingResolver(pricing, modelBindings);
+    const update = this.db.prepare(
+      `UPDATE usage_records SET
+        pricing_model = ?, input_cost_usd = ?, output_cost_usd = ?,
+        cache_read_cost_usd = ?, cache_creation_cost_usd = ?, total_cost_usd = ?
+       WHERE id = ?`,
+    );
+    let recalculated = 0;
+    for (let offset = 0; offset < matchingModels.length; offset += IN_BATCH_SIZE) {
+      const batch = matchingModels.slice(offset, offset + IN_BATCH_SIZE);
+      const placeholders = batch.map(() => "?").join(", ");
+      const rows = this.db
+        .prepare(
+          `SELECT id, model, input_tokens, output_tokens, cache_read_tokens,
+            cache_creation_tokens, cache_creation_1h_tokens, input_token_semantics
+           FROM usage_records
+           WHERE model IN (${placeholders})`,
+        )
+        .all(...batch) as unknown as UsageCostRow[];
+      for (const row of rows) {
+        const resolved = resolver.resolve(row.model);
+        if (!resolved?.parsed) throw new Error("目标模型价格不可用");
+        const cost = calculateUsageCost({
+          inputTokens: row.input_tokens,
+          outputTokens: row.output_tokens,
+          cacheReadTokens: row.cache_read_tokens,
+          cacheCreationTokens: row.cache_creation_tokens,
+          cacheCreation1hTokens: row.cache_creation_1h_tokens,
+          inputTokenSemantics: row.input_token_semantics,
+        }, resolved.parsed);
+        update.run(
+          resolved.matchedModelId,
+          cost.inputCostUsd,
+          cost.outputCostUsd,
+          cost.cacheReadCostUsd,
+          cost.cacheCreationCostUsd,
+          cost.totalCostUsd,
+          row.id,
+        );
+        recalculated += 1;
+      }
+    }
+    return recalculated;
+  }
+
+  bindModelPricing(
+    modelId: string,
+    targetModelId: string,
+  ): { binding: ModelPricingBinding; recalculated: number } {
+    const requested = normalizeModelPricingBinding({ modelId, targetModelId });
+    this.syncLocalModelPricing();
+    const pricing = this.pricingRows();
+    const file = readModelPricingFile();
+    const sourceId = normalizeModelIdForPricing(requested.modelId);
+    const existing = file.modelBindings.find(
+      (binding) => normalizeModelIdForPricing(binding.modelId) === sourceId,
+    );
+    if (!existing && createModelPricingResolver(pricing).resolve(requested.modelId)) {
+      throw new Error("该模型已有自动匹配价格，无需手动绑定");
+    }
+
+    const targetId = normalizeModelIdForPricing(requested.targetModelId);
+    const target = pricing.find((entry) => entry.modelId.toLowerCase() === targetId);
+    if (!target) throw new Error("目标模型不在价格目录中");
+    const binding = normalizeModelPricingBinding({
+      modelId: requested.modelId,
+      targetModelId: target.modelId,
+    });
+    if (
+      existing &&
+      normalizeModelIdForPricing(existing.targetModelId) === normalizeModelIdForPricing(binding.targetModelId)
+    ) {
+      return { binding: existing, recalculated: 0 };
+    }
+
+    const nextFile = {
+      ...file,
+      modelBindings: [
+        ...file.modelBindings.filter(
+          (candidate) => normalizeModelIdForPricing(candidate.modelId) !== sourceId,
+        ),
+        binding,
+      ],
+    };
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const recalculated = this.recalculateBoundUsageCostsInTransaction(
+        binding.modelId,
+        pricing,
+        nextFile.modelBindings,
+      );
+      writeModelPricingFile(nextFile);
+      this.db.exec("COMMIT");
+      return { binding, recalculated };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  unbindModelPricing(modelId: string): boolean {
+    const sourceId = normalizeModelIdForPricing(modelId.trim());
+    if (!sourceId) throw new Error("模型 ID 不能为空");
+    const file = readModelPricingFile();
+    const modelBindings = file.modelBindings.filter(
+      (binding) => normalizeModelIdForPricing(binding.modelId) !== sourceId,
+    );
+    if (modelBindings.length === file.modelBindings.length) return false;
+    writeModelPricingFile({ ...file, modelBindings });
+    return true;
+  }
+
   /** 扫描输出写入快照前计算成本；价格缺失时保留 undefined，后续同步价格可回填。 */
   private enrichUsageWithCosts(usage: UsageResponse): UsageResponse {
     const pricing = this.pricingRows();
     if (pricing.length === 0) return usage;
-    const resolver = createModelPricingResolver(pricing);
+    const resolver = createModelPricingResolver(pricing, readModelPricingFile().modelBindings);
     return {
       ...usage,
       records: usage.records.map((record) => {
@@ -1380,7 +1512,7 @@ export class UsageStore {
 
     let resolver: ModelPricingResolver<ModelPricingInfo> | undefined;
     const getResolver = () => {
-      resolver ??= createModelPricingResolver(this.pricingRows());
+      resolver ??= createModelPricingResolver(this.pricingRows(), readModelPricingFile().modelBindings);
       return resolver;
     };
 

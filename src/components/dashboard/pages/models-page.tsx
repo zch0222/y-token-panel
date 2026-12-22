@@ -1,29 +1,40 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Pencil } from "lucide-react";
+import { ModelPricingBindingDialog } from "@/components/dashboard/model-pricing-binding-dialog";
 import { CostComposition } from "@/components/dashboard/widgets/cost-composition";
 import { DimensionLabel } from "@/components/dashboard/widgets/dimension-label";
 import { GroupTable } from "@/components/dashboard/widgets/group-table";
 import { KpiCard } from "@/components/dashboard/widgets/kpi-card";
 import { RankingBars } from "@/components/dashboard/widgets/ranking-bars";
 import { UsageTrend } from "@/components/dashboard/widgets/usage-trend";
-import { createModelPricingResolver, formatUsdCost, type ModelPricingInfo } from "@/lib/model-pricing";
+import { Button } from "@/components/ui/button";
+import { createModelPricingResolver, formatUsdCost, normalizeModelIdForPricing, type ModelPricingCatalog } from "@/lib/model-pricing";
 import { fetchPricingCatalog, warmModelsDevPricing } from "@/lib/usage-api";
 import { CACHE_RATE_HELP, crossBreakdown, formatCost, MIN_RANKING_SAMPLES, type GroupMetric } from "@/lib/usage-metrics";
 import { formatCompact, formatPercent, getTrendGranularity, type SortOrder, type UsageQueryFilters, type UsageView } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 
-export function ModelsPage({ view, filters, onLogs }: { view: UsageView; filters: UsageQueryFilters; onLogs: (dimension: "model", key: string) => void }) {
-  const [catalog, setCatalog] = useState<ModelPricingInfo[] | null>(null);
+export function ModelsPage({ view, filters, onLogs, onPricingChanged }: { view: UsageView; filters: UsageQueryFilters; onLogs: (dimension: "model", key: string) => void; onPricingChanged: () => void }) {
+  const [catalog, setCatalog] = useState<ModelPricingCatalog | null>(null);
   const [catalogError, setCatalogError] = useState(false);
+  const [bindingEditor, setBindingEditor] = useState<{ modelId: string; targetModelId?: string } | null>(null);
   const [sort, setSort] = useState<{ metric: GroupMetric; order: SortOrder }>({ metric: "costUsd", order: "desc" });
-  useEffect(() => {
-    let active = true;
-    warmModelsDevPricing();
-    fetchPricingCatalog().then((rows) => { if (active) setCatalog(rows); }).catch(() => { if (active) setCatalogError(true); });
-    return () => { active = false; };
+  const reloadCatalog = useCallback(async () => {
+    try {
+      setCatalog(await fetchPricingCatalog());
+      setCatalogError(false);
+    } catch {
+      setCatalogError(true);
+    }
   }, []);
-  const resolver = useMemo(() => createModelPricingResolver(catalog ?? []), [catalog]);
+  useEffect(() => {
+    warmModelsDevPricing();
+    const timer = window.setTimeout(() => void reloadCatalog(), 0);
+    return () => window.clearTimeout(timer);
+  }, [reloadCatalog]);
+  const resolver = useMemo(() => createModelPricingResolver(catalog?.models ?? [], catalog?.modelBindings ?? []), [catalog]);
   const providerRows = useMemo(() => crossBreakdown(view.breakdown, "model", "provider"), [view.breakdown]);
   const providerByModel = useMemo(() => new Map(providerRows.map((row) => [row.key, row.segments.map((segment) => segment.key)])), [providerRows]);
   const { summary } = view;
@@ -42,11 +53,24 @@ export function ModelsPage({ view, filters, onLogs }: { view: UsageView; filters
     if (catalogError) return <span className="text-muted-foreground">—</span>;
     if (catalog === null) return <span className="text-muted-foreground">…</span>;
     const resolved = resolver.resolve(model);
-    if (!resolved) return <span className="font-medium text-warning">未定价</span>;
+    const existingBinding = resolved?.binding ?? catalog.modelBindings.find(
+      (binding) => normalizeModelIdForPricing(binding.modelId) === normalizeModelIdForPricing(model),
+    );
+    const openBinding = () => setBindingEditor({ modelId: model, targetModelId: existingBinding?.targetModelId });
+    if (!resolved) {
+      return <Button type="button" variant="link" size="xs" aria-label={`为 ${model} 绑定价格`} className="h-auto px-1 text-warning" onClick={openBinding}>未定价 · 绑定价格</Button>;
+    }
     const pricing = resolved.pricing;
-    return (
-      <span className="text-xs tabular-nums" title={`匹配 ${resolved.matchedModelId} · 缓存读取 ${catalogPrice(pricing.cacheReadCostPerMillion)}/1M · 缓存写入 ${catalogPrice(pricing.cacheCreationCostPerMillion)}/1M`}>
+    const price = (
+      <span className="text-xs tabular-nums" title={`${resolved.binding ? `手动绑定 ${resolved.matchedModelId}` : `匹配 ${resolved.matchedModelId}`} · 缓存读取 ${catalogPrice(pricing.cacheReadCostPerMillion)}/1M · 缓存写入 ${catalogPrice(pricing.cacheCreationCostPerMillion)}/1M`}>
         {catalogPrice(pricing.inputCostPerMillion)} / {catalogPrice(pricing.outputCostPerMillion)}
+      </span>
+    );
+    if (!resolved.binding) return price;
+    return (
+      <span className="inline-flex items-center gap-1">
+        {price}
+        <Button type="button" variant="ghost" size="icon-xs" aria-label={`修改 ${model} 的价格绑定`} title={`已绑定 ${resolved.matchedModelId}`} onClick={openBinding}><Pencil /></Button>
       </span>
     );
   };
@@ -85,10 +109,21 @@ export function ModelsPage({ view, filters, onLogs }: { view: UsageView; filters
               return <span className={cn("block truncate text-xs text-muted-foreground")} title={providers.join("、")}>{providers[0] ?? "—"}{providers.length > 1 && ` +${providers.length - 1}`}</span>;
             },
           },
-          { id: "unitPrice", header: "单价 输入 / 输出（$/1M）", align: "right", className: "min-w-40", cell: (row) => unitPrice(row.key) },
+          { id: "unitPrice", header: "单价 输入 / 输出（$/1M）", align: "right", className: "min-w-40", showOnMobile: true, cell: (row) => unitPrice(row.key) },
         ]}
       />
-      <div className="text-[11px] text-muted-foreground">价格来自本地价格目录；{catalog === null ? "目录加载中" : catalogError ? "目录读取失败" : `目录含 ${formatCompact(catalog.length)} 个模型`}</div>
+      <div className="text-[11px] text-muted-foreground">价格来自本地价格目录；{catalog === null ? "目录加载中" : catalogError ? "目录读取失败" : `目录含 ${formatCompact(catalog.models.length)} 个模型 · ${formatCompact(catalog.modelBindings.length)} 条手动绑定`}</div>
+      {bindingEditor && catalog && (
+        <ModelPricingBindingDialog
+          editor={bindingEditor}
+          models={catalog.models}
+          onClose={() => setBindingEditor(null)}
+          onSaved={async () => {
+            await reloadCatalog();
+            onPricingChanged();
+          }}
+        />
+      )}
     </div>
   );
 }

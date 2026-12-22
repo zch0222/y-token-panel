@@ -180,6 +180,7 @@ export const pricingCatalog = {
       cacheCreationCostPerMillion: "3.75",
     },
   ],
+  modelBindings: [],
   sync: { autoSyncEnabled: false, includeCommonModels: false, selectedModelKeys: [], excludedCommonModelKeys: [], lastSyncAt: null, lastSyncError: null },
   configPath: "pricing.json",
 };

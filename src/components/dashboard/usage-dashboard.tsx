@@ -118,7 +118,7 @@ export function UsageDashboard() {
                 <PerformancePage view={view} filters={route.filters} dimension={route.performanceDimension} onDimensionChange={(performanceDimension: PerformanceDimension) => setRoute({ performanceDimension }, false)} performanceGranularity={route.performanceGranularity} onPerformanceGranularityChange={(performanceGranularity: PerformanceGranularity) => setRoute({ performanceGranularity }, false)} onLogs={drilldown} />
               ) : route.view === "tokens" ? (
                 <TokensPage view={view} tab={route.tokensTab} stats={state.stats.data} statsLoading={state.stats.loading} onTabChange={(tokensTab: TokensTab) => setRoute({ tokensTab }, false)} onLogs={drilldown} onViewDayLogs={(day) => { const start = new Date(`${day}T00:00:00`).getTime(); navigate({ ...route, view: "logs", filters: { ...route.filters, range: "custom", start, end: start + 24 * 60 * 60 * 1000 - 1 }, logs: { ...route.logs, page: 0 } }); }} />
-              ) : route.view === "models" ? <ModelsPage view={view} filters={route.filters} onLogs={drilldown} /> : route.view === "sessions" ? (
+              ) : route.view === "models" ? <ModelsPage view={view} filters={route.filters} onLogs={drilldown} onPricingChanged={usage.controller.reload} /> : route.view === "sessions" ? (
                 route.session ? (
                   <SessionDetailPage detail={state.session.data} loading={state.session.loading} updating={state.session.updating} error={state.session.error} onBack={() => navigate({ ...route, session: null })} onRetry={usage.refresh} onOpenModelLogs={(model) => drilldown("model", model)} />
                 ) : (

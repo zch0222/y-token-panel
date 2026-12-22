@@ -141,6 +141,17 @@ describe("ModelPricingResolver", () => {
     }
   });
 
+  it("手动绑定按归一化来源命中目标价格，自动匹配仍保留原行为", () => {
+    const binding = { modelId: "Vendor/Custom-Proxy", targetModelId: "claude-opus-5-5" };
+    const resolver = createModelPricingResolver(rows, [binding]);
+    const resolved = resolver.resolve("custom-proxy:free");
+    expect(resolved?.pricing).toBe(opus);
+    expect(resolved?.matchedModelId).toBe("claude-opus-5-5");
+    expect(resolved?.binding).toEqual(binding);
+    expect(resolver.resolve("claude-sonnet-4-5")?.pricing).toBe(sonnet);
+    expect(resolver.resolve("claude-sonnet-4-5")?.binding).toBeNull();
+  });
+
   it("命中的价目行解析为对应的纳美元单价", () => {
     const resolver = createModelPricingResolver(rows);
     expect(resolver.resolve("gpt-5.2-codex-high")?.parsed).toEqual({

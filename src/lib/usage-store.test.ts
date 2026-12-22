@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageRecord, UsageResponse, UsageSource } from "@/lib/usage";
 import { UsageStore } from "@/lib/usage-store";
+import { readModelPricingFile } from "@/lib/model-pricing-file";
 import {
   emptyIncrementalStats,
   materializeIncrementalResult,
@@ -692,6 +693,81 @@ describe("UsageStore", () => {
       db.close();
     }
     restarted.close();
+  });
+
+  it("手动绑定会重算历史成本，换绑与新请求跟随目标，解绑保留历史成本", () => {
+    const databasePath = path.join(temporaryDirectory(), "usage.sqlite");
+    const store = openStore(databasePath);
+    const target = (suffix: string, input: string) => ({
+      modelId: `bound-target-${suffix}`,
+      displayName: `Bound Target ${suffix}`,
+      inputCostPerMillion: input,
+      outputCostPerMillion: "0",
+      cacheReadCostPerMillion: "0",
+      cacheCreationCostPerMillion: "0",
+    });
+    store.updateModelPricingBatch([target("a", "1"), target("b", "2")]);
+    const unpriced = record({
+      id: "claude:custom-1",
+      model: "vendor/custom-unpriced",
+      inputTokens: 1000,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalTokens: 1000,
+    });
+    store.markSyncStarted(100);
+    store.commitSnapshot(usage({ records: [unpriced] }), 150);
+    expect(readRecordCost(databasePath, unpriced.id).total_cost_usd).toBeNull();
+
+    expect(store.bindModelPricing(unpriced.model, "bound-target-a")).toEqual({
+      binding: { modelId: unpriced.model, targetModelId: "bound-target-a" },
+      recalculated: 1,
+    });
+    expect(readRecordCost(databasePath, unpriced.id)).toMatchObject({
+      pricing_model: "bound-target-a",
+      input_cost_usd: 0.001,
+      total_cost_usd: 0.001,
+    });
+    expect(readModelPricingFile().modelBindings).toEqual([
+      { modelId: unpriced.model, targetModelId: "bound-target-a" },
+    ]);
+
+    expect(store.bindModelPricing(unpriced.model, "bound-target-b").recalculated).toBe(1);
+    expect(readRecordCost(databasePath, unpriced.id)).toMatchObject({
+      pricing_model: "bound-target-b",
+      input_cost_usd: 0.002,
+    });
+
+    const addedWhileBound = record({
+      ...unpriced,
+      id: "claude:custom-2",
+      requestId: "custom-2",
+    });
+    store.markSyncStarted(200);
+    store.commitSnapshot(usage({
+      records: [unpriced, addedWhileBound],
+      sources: [source({ recordCount: 2 })],
+    }), 250);
+    expect(readRecordCost(databasePath, addedWhileBound.id)).toMatchObject({
+      pricing_model: "bound-target-b",
+      input_cost_usd: 0.002,
+    });
+
+    expect(store.unbindModelPricing(unpriced.model)).toBe(true);
+    expect(readModelPricingFile().modelBindings).toEqual([]);
+    const addedAfterUnbind = record({
+      ...unpriced,
+      id: "claude:custom-3",
+      requestId: "custom-3",
+    });
+    store.markSyncStarted(300);
+    store.commitSnapshot(usage({
+      records: [unpriced, addedWhileBound, addedAfterUnbind],
+      sources: [source({ recordCount: 3 })],
+    }), 350);
+    expect(readRecordCost(databasePath, unpriced.id).input_cost_usd).toBe(0.002);
+    expect(readRecordCost(databasePath, addedAfterUnbind.id).total_cost_usd).toBeNull();
   });
 
   it("compactLegacySnapshot 不会用旧 sync 覆盖并发提交的新快照", () => {
@@ -1544,12 +1620,12 @@ function readPricingRows(databasePath: string): Array<{ model_id: string; update
 function readRecordCost(
   databasePath: string,
   recordId: string,
-): { input_cost_usd: number | null; total_cost_usd: number | null } {
+): { pricing_model: string | null; input_cost_usd: number | null; total_cost_usd: number | null } {
   const db = new DatabaseSync(databasePath, { readOnly: true });
   try {
     return db
-      .prepare("SELECT input_cost_usd, total_cost_usd FROM usage_records WHERE record_id = ?")
-      .get(recordId) as unknown as { input_cost_usd: number | null; total_cost_usd: number | null };
+      .prepare("SELECT pricing_model, input_cost_usd, total_cost_usd FROM usage_records WHERE record_id = ?")
+      .get(recordId) as unknown as { pricing_model: string | null; input_cost_usd: number | null; total_cost_usd: number | null };
   } finally {
     db.close();
   }

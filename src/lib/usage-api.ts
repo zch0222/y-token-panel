@@ -1,4 +1,4 @@
-import type { ModelPricingInfo } from "@/lib/model-pricing";
+import type { ModelPricingBinding, ModelPricingCatalog } from "@/lib/model-pricing";
 import type {
   HarnessId,
   RecordSortKey,
@@ -128,11 +128,35 @@ export async function downloadUsageCsv(
   URL.revokeObjectURL(url);
 }
 
-export async function fetchPricingCatalog(): Promise<ModelPricingInfo[]> {
+export async function fetchPricingCatalog(): Promise<ModelPricingCatalog> {
   const response = await fetch("/api/pricing", { cache: "no-store" });
   if (!response.ok) throw new Error("读取模型价格失败");
-  const payload = (await response.json()) as { models?: ModelPricingInfo[] };
-  return payload.models ?? [];
+  const payload = (await response.json()) as Partial<ModelPricingCatalog>;
+  return { models: payload.models ?? [], modelBindings: payload.modelBindings ?? [] };
+}
+
+export async function saveModelPricingBinding(
+  modelId: string,
+  targetModelId: string,
+): Promise<{ binding: ModelPricingBinding; recalculated: number }> {
+  const response = await fetch("/api/pricing/bindings", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ modelId, targetModelId }),
+  });
+  const payload = await response.json() as { error?: string; binding: ModelPricingBinding; recalculated: number };
+  if (!response.ok) throw new Error(payload.error ?? "保存模型价格绑定失败");
+  return { binding: payload.binding, recalculated: payload.recalculated };
+}
+
+export async function deleteModelPricingBinding(modelId: string): Promise<void> {
+  const response = await fetch(`/api/pricing/bindings?modelId=${encodeURIComponent(modelId)}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { error?: string } | null;
+    throw new Error(payload?.error ?? "解除模型价格绑定失败");
+  }
 }
 
 export function warmModelsDevPricing(): void {

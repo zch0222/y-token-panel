@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mockUsageApi } from "./fixtures";
+import { mockUsageApi, pricingCatalog } from "./fixtures";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -205,6 +205,45 @@ test("模型页展示费用构成、目录单价和未定价模型", async ({ pa
   const table = page.getByRole("region", { name: "模型用量与价格" });
   await expect(table).toContainText("$3 / $15");
   await expect(table).toContainText("未定价");
+});
+
+test("未定价模型可绑定已有价格并刷新用量统计", async ({ page }) => {
+  const requests = await mockUsageApi(page);
+  let modelBindings: Array<{ modelId: string; targetModelId: string }> = [];
+  let posted: unknown;
+  await page.route("**/api/pricing", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ ...pricingCatalog, modelBindings }),
+  }));
+  await page.route("**/api/pricing/bindings", async (route) => {
+    posted = route.request().postDataJSON();
+    modelBindings = [posted as { modelId: string; targetModelId: string }];
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ binding: modelBindings[0], recalculated: 13 }),
+    });
+  });
+
+  await page.goto("/?view=models&range=7d");
+  const table = page.getByRole("region", { name: "模型用量与价格" });
+  await expect(table.getByRole("button", { name: "为 kimi-k3.1-pro 绑定价格" })).toBeVisible();
+  const initialViewRequests = requests.filter((url) => url.pathname === "/api/usage/query").length;
+  await table.getByRole("button", { name: "为 kimi-k3.1-pro 绑定价格" }).click();
+  const dialog = page.getByRole("dialog", { name: "绑定模型价格" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("搜索价格模型").fill("Claude");
+  await dialog.getByLabel("目标价格模型").selectOption("claude-sonnet-e2e");
+  await expect(dialog).toContainText("输入 $3 / 1M");
+  await dialog.getByRole("button", { name: "保存绑定" }).click();
+
+  await expect(dialog).toHaveCount(0);
+  expect(posted).toEqual({ modelId: "kimi-k3.1-pro", targetModelId: "claude-sonnet-e2e" });
+  await expect(table.getByRole("button", { name: "修改 kimi-k3.1-pro 的价格绑定" })).toBeVisible();
+  const boundRow = table.getByRole("row").filter({ hasText: "kimi-k3.1-pro" });
+  await expect(boundRow.getByText("$3 / $15", { exact: true })).toBeVisible();
+  await expect.poll(() => requests.filter((url) => url.pathname === "/api/usage/query").length).toBeGreaterThan(initialViewRequests);
 });
 
 test("会话列表展示 KPI 与表格，点击会话进入详情并可返回", async ({ page }) => {

@@ -225,6 +225,9 @@ export class UsageDashboardController {
   /** 手动同步；重查逻辑与自动刷新一致（只在 revision 变化或存在查询错误时）。 */
   refresh = (): Promise<void> => this.syncLoop.refresh();
 
+  /** 本地价格绑定只改成本、不改用量 revision，保存后需要显式重查。 */
+  reload = (): void => this.refetchQueries();
+
   /**
    * 手动只同步一个 Harness：绕开全量同步循环（自动 tick 不受影响），
    * 同一 Harness 重复点击复用在途请求；完成后按 revision 变化重查，与

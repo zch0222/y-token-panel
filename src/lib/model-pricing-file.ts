@@ -4,8 +4,11 @@ import { homedir } from "node:os";
 import path from "node:path";
 import {
   DEFAULT_MODELS_DEV_SYNC_CONFIG,
+  normalizeModelIdForPricing,
+  normalizeModelPricingBinding,
   normalizePricingEntry,
   validatePricingEntry,
+  type ModelPricingBinding,
   type ModelPricingFile,
   type ModelPricingInfo,
   type ModelsDevSyncConfig,
@@ -59,6 +62,17 @@ function normalizePricingList(raw: unknown): ModelPricingInfo[] {
   return Array.from(entries.values());
 }
 
+function normalizeBindingList(raw: unknown): ModelPricingBinding[] {
+  if (!Array.isArray(raw)) return [];
+  const bindings = new Map<string, ModelPricingBinding>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const binding = normalizeModelPricingBinding(item as ModelPricingBinding);
+    bindings.set(normalizeModelIdForPricing(binding.modelId), binding);
+  }
+  return Array.from(bindings.values()).sort((a, b) => a.modelId.localeCompare(b.modelId));
+}
+
 function normalizeFile(raw: Partial<ModelPricingFile>): ModelPricingFile {
   if ((raw.version ?? MODEL_PRICING_FILE_VERSION) > MODEL_PRICING_FILE_VERSION) {
     throw new Error(`model-pricing.json 版本 ${raw.version} 高于当前支持版本 ${MODEL_PRICING_FILE_VERSION}`);
@@ -69,6 +83,7 @@ function normalizeFile(raw: Partial<ModelPricingFile>): ModelPricingFile {
     modelsDevSync: normalizeSyncConfig(raw.modelsDevSync),
     models: normalizePricingList(raw.models).filter((entry) => !deleted.has(entry.modelId)),
     deletedModelIds: Array.from(deleted).sort(),
+    modelBindings: normalizeBindingList(raw.modelBindings),
   };
 }
 
@@ -78,6 +93,7 @@ export function emptyModelPricingFile(): ModelPricingFile {
     modelsDevSync: { ...DEFAULT_MODELS_DEV_SYNC_CONFIG },
     models: [],
     deletedModelIds: [],
+    modelBindings: [],
   };
 }
 

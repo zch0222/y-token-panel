@@ -14,9 +14,11 @@ export async function GET() {
   await connection();
   try {
     const store = getUsageStore();
+    const file = loadOrCreateModelPricingFile();
     return NextResponse.json({
       models: store.listModelPricing(),
-      sync: loadOrCreateModelPricingFile().modelsDevSync,
+      modelBindings: file.modelBindings,
+      sync: file.modelsDevSync,
       configPath: getModelPricingFilePath(),
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

@@ -15,6 +15,16 @@ export interface ModelPricingInfo {
   cacheCreationCostPerMillion: string;
 }
 
+export interface ModelPricingBinding {
+  modelId: string;
+  targetModelId: string;
+}
+
+export interface ModelPricingCatalog {
+  models: ModelPricingInfo[];
+  modelBindings: ModelPricingBinding[];
+}
+
 export interface ModelsDevSyncConfig {
   autoSyncEnabled: boolean;
   includeCommonModels: boolean;
@@ -29,6 +39,7 @@ export interface ModelPricingFile {
   modelsDevSync: ModelsDevSyncConfig;
   models: ModelPricingInfo[];
   deletedModelIds: string[];
+  modelBindings: ModelPricingBinding[];
 }
 
 export interface UsageCostInput {
@@ -247,6 +258,20 @@ export function normalizeModelIdForPricing(modelId: string): string {
   return normalized;
 }
 
+export function normalizeModelPricingBinding(binding: ModelPricingBinding): ModelPricingBinding {
+  if (typeof binding.modelId !== "string" || typeof binding.targetModelId !== "string") {
+    throw new Error("模型 ID 与目标模型 ID 必须是字符串");
+  }
+  const modelId = binding.modelId.trim();
+  const targetModelId = binding.targetModelId.trim();
+  if (modelPricingCandidates(modelId).length === 0) throw new Error("模型 ID 不能为空或非法");
+  if (modelPricingCandidates(targetModelId).length === 0) throw new Error("目标模型 ID 不能为空或非法");
+  if (normalizeModelIdForPricing(modelId) === normalizeModelIdForPricing(targetModelId)) {
+    throw new Error("模型不能绑定到自身");
+  }
+  return { modelId, targetModelId };
+}
+
 function isPlaceholderPricingModel(modelId: string): boolean {
   return modelId === "" || modelId === "unknown" || modelId === "null" || modelId === "none";
 }
@@ -297,11 +322,12 @@ export function shouldTryPricingPrefixMatch(modelId: string): boolean {
  * 预构建索引的定价解析器（P0）。价格表在 store 生命周期内很少变化，逐条记录
  * 重建 `byLowercaseId` 会把 O(记录数 × 价格表数) 放大成千万级 toLowerCase；
  * 这里一次性建索引，并按原始 modelId 记忆化结果（含未命中的负缓存）。
- * 匹配顺序与 findModelPricing 完全一致。
+ * 手动绑定优先；未绑定时按候选精确匹配、受控前缀匹配解析。
  */
 export interface ResolvedModelPricing<T extends ModelPricingInfo> {
   pricing: T;
   matchedModelId: string;
+  binding: ModelPricingBinding | null;
   /** 价格字符串非法时为 null（调用方按未定价处理）。 */
   parsed: ParsedModelPricing | null;
 }
@@ -312,6 +338,7 @@ export interface ModelPricingResolver<T extends ModelPricingInfo> {
 
 export function createModelPricingResolver<T extends ModelPricingInfo>(
   rows: Iterable<T>,
+  modelBindings: Iterable<ModelPricingBinding> = [],
 ): ModelPricingResolver<T> {
   const byLowercaseId = new Map<string, T>();
   for (const row of rows) {
@@ -319,12 +346,19 @@ export function createModelPricingResolver<T extends ModelPricingInfo>(
     if (!byLowercaseId.has(key)) byLowercaseId.set(key, row);
   }
   const indexedRows = Array.from(byLowercaseId.values());
+  const byBindingSource = new Map<string, ModelPricingBinding>();
+  for (const raw of modelBindings) {
+    const binding = normalizeModelPricingBinding(raw);
+    const key = normalizeModelIdForPricing(binding.modelId);
+    if (!byBindingSource.has(key)) byBindingSource.set(key, binding);
+  }
   const memo = new Map<string, ResolvedModelPricing<T> | null>();
 
   function resolve(modelId: string): ResolvedModelPricing<T> | null {
     if (memo.has(modelId)) return memo.get(modelId) ?? null;
 
-    const candidates = modelPricingCandidates(modelId);
+    const binding = byBindingSource.get(normalizeModelIdForPricing(modelId)) ?? null;
+    const candidates = modelPricingCandidates(binding?.targetModelId ?? modelId);
     let matched: T | null = null;
     for (const candidate of candidates) {
       const exact = byLowercaseId.get(candidate);
@@ -353,6 +387,7 @@ export function createModelPricingResolver<T extends ModelPricingInfo>(
       : {
           pricing: matched,
           matchedModelId: matched.modelId,
+          binding,
           parsed: parseModelPricing(matched),
         };
     memo.set(modelId, resolved);
@@ -366,8 +401,9 @@ export function createModelPricingResolver<T extends ModelPricingInfo>(
 export function findModelPricing<T extends ModelPricingInfo>(
   rows: Iterable<T>,
   modelId: string,
+  modelBindings: Iterable<ModelPricingBinding> = [],
 ): { pricing: T; matchedModelId: string } | null {
-  const resolved = createModelPricingResolver(rows).resolve(modelId);
+  const resolved = createModelPricingResolver(rows, modelBindings).resolve(modelId);
   return resolved === null
     ? null
     : { pricing: resolved.pricing, matchedModelId: resolved.matchedModelId };

@@ -16,6 +16,7 @@ export interface GroupTableExtraColumn {
   header: string;
   align?: "left" | "right";
   className?: string;
+  showOnMobile?: boolean;
   cell: (row: GroupStat) => ReactNode;
 }
 
@@ -120,6 +121,13 @@ export function GroupTable({
               <dl className="mt-3 grid grid-cols-3 gap-3 text-xs">
                 {mobileMetrics.map((metric) => <div key={metric}><dt className="text-muted-foreground">{GROUP_METRICS[metric].label}</dt><dd className="mt-1 font-medium tabular-nums">{formatGroupMetric(row, metric, { tokenTotal })}</dd></div>)}
               </dl>
+              {extraColumns.some((column) => column.showOnMobile) && (
+                <dl className="mt-3 space-y-2 border-t border-border/70 pt-3 text-xs">
+                  {extraColumns.filter((column) => column.showOnMobile).map((column) => (
+                    <div key={column.id} className="flex items-center justify-between gap-3"><dt className="text-muted-foreground">{column.header}</dt><dd className="text-right">{column.cell(row)}</dd></div>
+                  ))}
+                </dl>
+              )}
             </article>
           ))}
         </div>
