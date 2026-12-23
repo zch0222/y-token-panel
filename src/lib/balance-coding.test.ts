@@ -56,22 +56,45 @@ function fetchQueue(responses: Array<{ match: RegExp; respond: (url: string, ini
 // ── Kimi For Coding ──────────────────────────────────────────
 
 describe("parseKimiCodingBalance", () => {
-  it("limits[].detail 为 5 小时窗口、usage 为周窗口，绝对额度 + 重置时间", () => {
+  it("优先解析 usages.limit_5h 与 limit_month_total，忽略旧 usage 周窗口占位字段", () => {
+    const result = parseKimiCodingBalance({
+      limits: [{ detail: { limit: "100", used: "6", remaining: "94", resetTime: "2026-12-23T19:37:41Z" } }],
+      usage: { limit: "100", remaining: "100", resetTime: "2026-12-26T03:37:41Z" },
+      usages: {
+        limit_5h: { used_ratio: 0.0572, reset_time: "2026-12-23T19:37:41Z" },
+        limit_month_total: { used_ratio: 0.2441, reset_time: "2027-01-12T00:00:00Z" },
+        limit_month_code: { used_ratio: 0.1997, reset_time: "2027-01-12T00:00:00Z" },
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(result.data).toHaveLength(2);
+    const [fiveHour, monthly] = result.data!;
+    expect(fiveHour.planName).toBe("5 小时窗口");
+    expect(fiveHour.unit).toBe("%");
+    expect(fiveHour.used).toBe(5.72);
+    expect(fiveHour.remaining).toBe(94.28);
+    expect(fiveHour.total).toBe(100);
+    expect(fiveHour.resetsAt).toBe("2026-12-23T19:37:41Z");
+    expect(monthly.planName).toBe("月窗口");
+    expect(monthly.used).toBe(24.41);
+    expect(monthly.remaining).toBe(75.59);
+    expect(monthly.resetsAt).toBe("2027-01-12T00:00:00Z");
+    expect(result.data!.some((row) => row.planName === "周窗口")).toBe(false);
+  });
+
+  it("老响应缺少 usages 时回退 limits[].detail 5 小时窗口，仍不展示周限额", () => {
     const result = parseKimiCodingBalance({
       limits: [{ detail: { limit: 120, remaining: 90, resetTime: 1_000_000_000_000 } }],
       usage: { limit: 1000, remaining: 850, resetTime: "2026-12-01T00:00:00Z" },
     });
     expect(result.success).toBe(true);
-    expect(result.data).toHaveLength(2);
-    const [fiveHour, weekly] = result.data!;
+    expect(result.data).toHaveLength(1);
+    const [fiveHour] = result.data!;
     expect(fiveHour.planName).toBe("5 小时窗口");
     expect(fiveHour.remaining).toBe(90);
     expect(fiveHour.total).toBe(120);
     expect(fiveHour.used).toBe(30);
     expect(fiveHour.resetsAt).toBe(new Date(1_000_000_000_000).toISOString());
-    expect(weekly.planName).toBe("周窗口");
-    expect(weekly.used).toBe(150);
-    expect(weekly.resetsAt).toBe("2026-12-01T00:00:00Z");
   });
 
   it("字段缺失时给出确定性错误而不是空卡片", () => {
@@ -575,8 +598,11 @@ describe("fetchBalance · coding plan 编排", () => {
         match: /\/usages$/,
         respond: () =>
           jsonResponse({
-            limits: [{ detail: { limit: 120, remaining: 90, resetTime: 1_000_000_000_000 } }],
-            usage: { limit: 1000, remaining: 850 },
+            usages: {
+              limit_5h: { used_ratio: 0.25, reset_time: "2026-12-23T19:37:41Z" },
+              limit_month_total: { used_ratio: 0.5, reset_time: "2027-01-12T00:00:00Z" },
+            },
+            usage: { limit: 100, remaining: 100 },
           }),
       },
     ]);

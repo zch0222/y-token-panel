@@ -126,7 +126,7 @@ export const BALANCE_KIND_OPTIONS: {
   { value: "openrouter", label: "OpenRouter", hint: "GET /api/v1/credits，剩余 = 总额度 - 已用" },
   { value: "novita", label: "Novita AI", hint: "GET /v3/user/balance" },
   { value: "zhipu", label: "智谱 / Z.ai", hint: "账户余额报表接口，Key 不带 Bearer" },
-  { value: "kimi", label: "Kimi For Coding", hint: "GET {coding 根地址}/usages，5 小时与周窗口额度" },
+  { value: "kimi", label: "Kimi For Coding", hint: "GET {coding 根地址}/usages，5 小时与月窗口额度" },
   { value: "zhipu_coding", label: "GLM Coding Plan", hint: "GET /api/monitor/usage/quota/limit，5 小时与周窗口；有 TIME_LIMIT 时另展示 MCP 每月调用额度" },
   { value: "zhipu_team", label: "GLM Coding Plan 团队版", hint: "额度接口加 ?type=2，需组织 ID 与项目 ID" },
   { value: "minimax", label: "MiniMax Coding Plan", hint: "GET /v1/api/openplatform/coding_plan/remains，剩余百分比反转" },
@@ -292,7 +292,7 @@ export const BALANCE_PROVIDER_PRESETS: BalanceProviderPreset[] = [
       { id: "kimi-global", label: "国际站", baseUrl: "https://api.kimi.ai/coding/v1" },
     ],
     fields: API_KEY_FIELDS,
-    hint: "GET /usages，展示 5 小时与周窗口额度",
+    hint: "GET /usages，展示 5 小时与月窗口额度",
   },
   {
     id: "zhipu_coding",

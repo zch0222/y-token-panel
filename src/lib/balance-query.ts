@@ -320,12 +320,31 @@ export function parseGeneralBalance(body: unknown): BalanceData[] | null {
 
 // ── 编程套餐（coding plan）响应解析（纯函数，对齐 cc-switch coding_plan.rs）────
 
-/** Kimi For Coding：GET {coding 根地址}/usages，limits[].detail 为 5 小时窗口、usage 为周窗口。 */
+function kimiUsageWindowRow(label: string, raw: unknown): BalanceData | null {
+  if (!raw || typeof raw !== "object") return null;
+  const entry = raw as Record<string, unknown>;
+  const usedRatio = parseNumberField(entry, "used_ratio");
+  if (usedRatio === null) return null;
+  const utilization = Math.round(Math.min(1, Math.max(0, usedRatio)) * 10_000) / 100;
+  return percentRow(label, utilization, extractResetTime(entry.reset_time));
+}
+
+/**
+ * Kimi For Coding：GET {coding 根地址}/usages。
+ * 对齐官方 Kimi Code：周限额已取消（旧 usage 字段恒为占位值，忽略），展示 usages.limit_5h 与
+ * usages.limit_month_total（used_ratio 为 0~1 已用比例）；无 usages 时回退旧 limits[].detail 5 小时窗口。
+ */
 export function parseKimiCodingBalance(body: unknown): BalanceResult {
   const obj = body as Record<string, unknown> | null;
   const rows: BalanceData[] = [];
-  // 5 小时窗口限额（可能多条，逐条展示）
-  if (Array.isArray(obj?.limits)) {
+  const usages = obj?.usages as Record<string, unknown> | null;
+  if (usages && typeof usages === "object") {
+    const fiveHour = kimiUsageWindowRow(WINDOW_LABELS.fiveHour, usages.limit_5h);
+    if (fiveHour) rows.push(fiveHour);
+    const monthly = kimiUsageWindowRow(WINDOW_LABELS.monthly, usages.limit_month_total);
+    if (monthly) rows.push(monthly);
+  }
+  if (rows.length === 0 && Array.isArray(obj?.limits)) {
     for (const raw of obj.limits) {
       const detail = (raw as Record<string, unknown> | null)?.detail as Record<string, unknown> | null;
       if (!detail) continue;
@@ -343,24 +362,8 @@ export function parseKimiCodingBalance(body: unknown): BalanceResult {
       });
     }
   }
-  // 周窗口（usage）
-  const usage = obj?.usage as Record<string, unknown> | null;
-  if (usage) {
-    const limit = parseNumberField(usage, "limit") ?? 1.0;
-    const remaining = parseNumberField(usage, "remaining") ?? 0.0;
-    rows.push({
-      planName: WINDOW_LABELS.weekly,
-      remaining,
-      total: limit,
-      used: Math.max(0, limit - remaining),
-      unit: null,
-      resetsAt: extractResetTime(usage.resetTime),
-      isValid: true,
-      invalidMessage: null,
-    });
-  }
   if (rows.length === 0) {
-    return deterministicError("Kimi usage response missing limits/usage fields");
+    return deterministicError("Kimi usage response missing usages/limits fields");
   }
   return ok(rows);
 }
