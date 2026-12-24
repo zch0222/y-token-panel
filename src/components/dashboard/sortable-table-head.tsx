@@ -46,7 +46,7 @@ export function SortableTableHead<T extends string>({
         title={disabled ? title : active ? `切换为${order === "asc" ? "降序" : "升序"}` : `按${label}排序`}
         onClick={() => onSort(sortKey, active ? (order === "asc" ? "desc" : "asc") : defaultOrder)}
         className={cn(
-          "inline-flex min-h-8 items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "group/sort inline-flex min-h-8 items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
           align === "right" && "justify-end",
           active ? "font-medium text-primary" : "hover:text-foreground",
           disabled && "cursor-not-allowed opacity-60",
@@ -56,7 +56,7 @@ export function SortableTableHead<T extends string>({
         {active ? (
           order === "asc" ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />
         ) : (
-          <ArrowUpDown className="size-3 opacity-0 transition-opacity group-hover/header:opacity-60" />
+          <ArrowUpDown className="size-3 opacity-40 transition-opacity group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100" />
         )}
       </button>
     </TableHead>

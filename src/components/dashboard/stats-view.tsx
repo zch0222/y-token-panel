@@ -25,9 +25,19 @@ import {
   type UsageStatsView,
 } from "@/lib/usage";
 
+export interface StatsCalendarState {
+  mode: StatsMode;
+  pickedDay: string | null;
+  viewedMonth: string | null;
+  pickedMonth: string | null;
+  viewedYear: number | null;
+}
+
 interface StatsViewProps {
   /** /api/usage/stats 聚合结果；null 表示查询失败（错误横幅由面板统一展示）。 */
   stats: UsageStatsView | null;
+  calendarState: StatsCalendarState;
+  onCalendarStateChange: (state: StatsCalendarState) => void;
   onViewDayLogs?: (day: string) => void;
 }
 
@@ -1040,15 +1050,11 @@ function AllOverview({
   );
 }
 
-export function StatsView({ stats, onViewDayLogs }: StatsViewProps) {
+export function StatsView({ stats, calendarState, onCalendarStateChange, onViewDayLogs }: StatsViewProps) {
   // 供“今天”标记使用；渲染期间不变，跨午夜由滚动范围失效重查兜底。
   const [today] = useState(todayKey);
-  const [mode, setMode] = useState<StatsMode>("day");
+  const { mode, pickedDay, viewedMonth, pickedMonth, viewedYear } = calendarState;
   const [metric, setMetric] = useState<StatsMetric>("tokens");
-  const [pickedDay, setPickedDay] = useState<string | null>(null);
-  const [viewedMonth, setViewedMonth] = useState<string | null>(null);
-  const [pickedMonth, setPickedMonth] = useState<string | null>(null);
-  const [viewedYear, setViewedYear] = useState<number | null>(null);
 
   const dayMap = useMemo(
     () => new Map((stats?.daily ?? []).map((bucket) => [bucket.key, bucket])),
@@ -1106,8 +1112,7 @@ export function StatsView({ stats, onViewDayLogs }: StatsViewProps) {
   );
 
   const selectDay = (day: string) => {
-    setPickedDay(day);
-    setViewedMonth(day.slice(0, 7));
+    onCalendarStateChange({ ...calendarState, pickedDay: day, viewedMonth: day.slice(0, 7) });
   };
 
   if (stats === null) {
@@ -1128,7 +1133,7 @@ export function StatsView({ stats, onViewDayLogs }: StatsViewProps) {
           ariaLabel="统计粒度"
           value={mode}
           options={modeOptions}
-          onChange={setMode}
+          onChange={(nextMode) => onCalendarStateChange({ ...calendarState, mode: nextMode })}
         />
         <SegmentedControl
           ariaLabel="统计指标"
@@ -1148,7 +1153,7 @@ export function StatsView({ stats, onViewDayLogs }: StatsViewProps) {
             selectedDay={selectedDay}
             today={today}
             onSelectDay={selectDay}
-            onMonthChange={setViewedMonth}
+            onMonthChange={(month) => onCalendarStateChange({ ...calendarState, viewedMonth: month })}
           />
           <DayDetail
             day={selectedDay}
@@ -1176,10 +1181,9 @@ export function StatsView({ stats, onViewDayLogs }: StatsViewProps) {
             selectedMonth={selectedMonth}
             currentMonth={currentMonth}
             onSelectMonth={(month) => {
-              setPickedMonth(month);
-              setViewedYear(Number(month.slice(0, 4)));
+              onCalendarStateChange({ ...calendarState, pickedMonth: month, viewedYear: Number(month.slice(0, 4)) });
             }}
-            onYearChange={setViewedYear}
+            onYearChange={(year) => onCalendarStateChange({ ...calendarState, viewedYear: year })}
           />
           <MonthDetail
             month={selectedMonth}
@@ -1188,8 +1192,7 @@ export function StatsView({ stats, onViewDayLogs }: StatsViewProps) {
             modelRows={monthRows}
             metric={effectiveMetric}
             onPickDay={(day) => {
-              selectDay(day);
-              setMode("day");
+              onCalendarStateChange({ ...calendarState, mode: "day", pickedDay: day, viewedMonth: day.slice(0, 7) });
             }}
           />
         </div>

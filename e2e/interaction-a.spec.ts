@@ -81,9 +81,9 @@ test("A1 Kimi Code 改到一半切去总览再回来草稿保留，未保存时�
   expect(beforeUnloadPrevented).toBe(true);
 
   const sidebar = page.locator("aside");
-  await sidebar.getByRole("button", { name: "总览", exact: true }).click();
+  await sidebar.getByRole("link", { name: "总览", exact: true }).click();
   await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
-  await sidebar.getByRole("button", { name: "Kimi Code", exact: true }).click();
+  await sidebar.getByRole("link", { name: "Kimi Code", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Kimi Code 配置" })).toBeVisible();
   await expect(baseUrlInput).toHaveValue("https://draft.example.com/v2");
 });
@@ -109,7 +109,7 @@ test("A2 从会话详情切到总览恢复筛选栏，点会话导航回到列�
   await expect(page.getByRole("heading", { name: "会话详情" })).toBeVisible();
 
   const sidebar = page.locator("aside");
-  await sidebar.getByRole("button", { name: "总览", exact: true }).click();
+  await sidebar.getByRole("link", { name: "总览", exact: true }).click();
   await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
   await expect(page.getByLabel("时间范围")).toBeVisible();
   await expect(page).toHaveURL(/view=overview/);
@@ -117,7 +117,7 @@ test("A2 从会话详情切到总览恢复筛选栏，点会话导航回到列�
 
   await page.goto("/?view=sessions&sessionHarness=dsh&session=session-1");
   await expect(page.getByRole("heading", { name: "会话详情" })).toBeVisible();
-  await sidebar.getByRole("button", { name: "会话", exact: true }).click();
+  await sidebar.getByRole("link", { name: "会话", exact: true }).click();
   await expect(page.getByRole("region", { name: "会话列表" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "会话", exact: true })).toBeVisible();
 });

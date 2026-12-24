@@ -18,6 +18,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -26,11 +27,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { DashboardView } from "@/lib/dashboard-url";
+import { serializeDashboardRoute, type DashboardRoute, type DashboardView } from "@/lib/dashboard-url";
 import { cn } from "@/lib/utils";
 import { formatTime } from "@/lib/usage";
 
 interface SidebarProps {
+  route: DashboardRoute;
   view: DashboardView;
   onViewChange: (view: DashboardView) => void;
   collapsed: boolean;
@@ -77,11 +79,24 @@ function BrandMark({ className }: { className?: string }) {
   );
 }
 
+function followNavLink(
+  event: ReactMouseEvent<HTMLAnchorElement>,
+  target: DashboardView,
+  onViewChange: (view: DashboardView) => void,
+  afterNavigate?: () => void,
+) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  onViewChange(target);
+  afterNavigate?.();
+}
+
 function NavigationList({
+  route,
   view,
   collapsed = false,
   onViewChange,
-}: Pick<SidebarProps, "view" | "onViewChange"> & { collapsed?: boolean }) {
+}: Pick<SidebarProps, "route" | "view" | "onViewChange"> & { collapsed?: boolean }) {
   return (
     <nav className="space-y-1" aria-label="主导航">
       {navigationGroups.map((group, index) => (
@@ -94,13 +109,13 @@ function NavigationList({
             const Icon = item.icon;
             const active = view === item.id;
             return (
-              <button
+              <a
                 key={item.id}
-                type="button"
+                href={serializeDashboardRoute({ ...route, view: item.id, session: null })}
                 title={collapsed ? item.label : undefined}
                 aria-label={item.label}
                 aria-current={active ? "page" : undefined}
-                onClick={() => onViewChange(item.id)}
+                onClick={(event) => followNavLink(event, item.id, onViewChange)}
                 className={cn(
                   "flex h-10 w-full items-center rounded-lg text-[13px] transition-colors",
                   collapsed ? "justify-center" : "justify-start gap-2.5 px-3",
@@ -109,7 +124,7 @@ function NavigationList({
               >
                 <Icon className="size-4 shrink-0" strokeWidth={1.75} />
                 {!collapsed && <span>{item.label}</span>}
-              </button>
+              </a>
             );
           })}
         </div>
@@ -119,11 +134,12 @@ function NavigationList({
 }
 
 export function MobileNavigation({
+  route,
   view,
   onViewChange,
   open,
   onOpenChange,
-}: Pick<SidebarProps, "view" | "onViewChange"> & { open: boolean; onOpenChange: (open: boolean) => void }) {
+}: Pick<SidebarProps, "route" | "view" | "onViewChange"> & { open: boolean; onOpenChange: (open: boolean) => void }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="inset-y-0 left-0 flex h-dvh max-h-none w-[280px] max-w-[calc(100%-3rem)] translate-x-0 translate-y-0 flex-col gap-0 rounded-none rounded-r-xl border-r border-border p-0 data-open:slide-in-from-left data-closed:slide-out-to-left sm:max-w-[280px]">
@@ -132,7 +148,7 @@ export function MobileNavigation({
           <div><DialogTitle className="text-[15px] tracking-[0.12em]">Y TOKEN</DialogTitle><DialogDescription className="mt-1 text-[11px]">AI Harness Monitor</DialogDescription></div>
         </DialogHeader>
         <div className="flex-1 overflow-y-auto p-3">
-          <NavigationList view={view} onViewChange={(next) => { onViewChange(next); onOpenChange(false); }} />
+          <NavigationList route={route} view={view} onViewChange={(next) => { onViewChange(next); onOpenChange(false); }} />
         </div>
       </DialogContent>
     </Dialog>
@@ -142,18 +158,19 @@ export function MobileNavigation({
 const primaryTabs = navigationGroups[0].items;
 
 export function TabletNavigation({
+  route,
   view,
   onViewChange,
   onOpenNavigation,
-}: Pick<SidebarProps, "view" | "onViewChange"> & { onOpenNavigation: () => void }) {
+}: Pick<SidebarProps, "route" | "view" | "onViewChange"> & { onOpenNavigation: () => void }) {
   return (
     <nav className="hidden h-12 items-center gap-1 overflow-x-auto border-b border-border/70 px-5 md:flex lg:hidden" aria-label="平板导航">
       {primaryTabs.map((item) => {
         const Icon = item.icon;
         return (
-          <button key={item.id} type="button" onClick={() => onViewChange(item.id)} aria-current={view === item.id ? "page" : undefined} className={cn("flex h-8 items-center gap-2 rounded-lg px-3 text-xs", view === item.id ? "bg-accent text-accent-foreground" : "text-muted-foreground")}>
+          <a key={item.id} href={serializeDashboardRoute({ ...route, view: item.id, session: null })} onClick={(event) => followNavLink(event, item.id, onViewChange)} aria-current={view === item.id ? "page" : undefined} className={cn("flex h-8 items-center gap-2 rounded-lg px-3 text-xs", view === item.id ? "bg-accent text-accent-foreground" : "text-muted-foreground")}>
             <Icon className="size-4" />{item.label}
-          </button>
+          </a>
         );
       })}
       <Button type="button" variant="ghost" size="sm" onClick={onOpenNavigation} className="ml-auto"><Ellipsis />更多</Button>
@@ -162,10 +179,11 @@ export function TabletNavigation({
 }
 
 export function MobileTabBar({
+  route,
   view,
   onViewChange,
   onOpenNavigation,
-}: Pick<SidebarProps, "view" | "onViewChange"> & { onOpenNavigation: () => void }) {
+}: Pick<SidebarProps, "route" | "view" | "onViewChange"> & { onOpenNavigation: () => void }) {
   const tabs: Array<{ id: DashboardView | "more"; label: string; icon: LucideIcon }> = [
     { id: "overview", label: "总览", icon: LayoutDashboard },
     { id: "performance", label: "性能", icon: Gauge },
@@ -178,10 +196,18 @@ export function MobileTabBar({
       {tabs.map((tab) => {
         const Icon = tab.icon;
         const active = tab.id !== "more" && view === tab.id;
+        const tabId = tab.id;
+        if (tabId === "more") {
+          return (
+            <button key={tabId} type="button" aria-label="打开主导航" onClick={onOpenNavigation} className="flex h-16 flex-col items-center justify-center gap-1 text-[11px] text-muted-foreground">
+              <Icon className="size-[18px]" strokeWidth={1.75} />{tab.label}
+            </button>
+          );
+        }
         return (
-          <button key={tab.id} type="button" aria-label={tab.id === "more" ? "打开主导航" : tab.label} aria-current={active ? "page" : undefined} onClick={() => tab.id === "more" ? onOpenNavigation() : onViewChange(tab.id)} className={cn("flex h-16 flex-col items-center justify-center gap-1 text-[11px]", active ? "font-medium text-primary" : "text-muted-foreground")}>
+          <a key={tabId} href={serializeDashboardRoute({ ...route, view: tabId, session: null })} aria-label={tab.label} aria-current={active ? "page" : undefined} onClick={(event) => followNavLink(event, tabId, onViewChange)} className={cn("flex h-16 flex-col items-center justify-center gap-1 text-[11px]", active ? "font-medium text-primary" : "text-muted-foreground")}>
             <Icon className="size-[18px]" strokeWidth={1.75} />{tab.label}
-          </button>
+          </a>
         );
       })}
     </nav>
@@ -189,6 +215,7 @@ export function MobileTabBar({
 }
 
 export function Sidebar({
+  route,
   view,
   onViewChange,
   collapsed,
@@ -204,7 +231,7 @@ export function Sidebar({
         <BrandMark />
         {!collapsed && <div className="min-w-0"><div className="text-[15px] font-semibold tracking-[0.12em]">Y TOKEN</div><div className="mt-0.5 text-[11px] text-muted-foreground">AI Harness Monitor</div></div>}
       </div>
-      <div className="flex-1 overflow-y-auto px-2.5 py-5"><NavigationList view={view} collapsed={collapsed} onViewChange={onViewChange} /></div>
+      <div className="flex-1 overflow-y-auto px-2.5 py-5"><NavigationList route={route} view={view} collapsed={collapsed} onViewChange={onViewChange} /></div>
       <div className={cn("border-t border-border/70", collapsed ? "p-3" : "p-4")}>
         <div className={cn("flex items-center", collapsed ? "justify-center" : "justify-between")}>
           {!collapsed && (

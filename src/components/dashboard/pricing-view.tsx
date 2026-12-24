@@ -281,7 +281,7 @@ export function PricingView({ onPricingChanged }: { onPricingChanged?: () => voi
           仅显示前 300 / {formatCompact(filtered.length)} 条，请用搜索缩小范围。
         </div>
       )}
-      <Dialog open={editor !== null} onOpenChange={(open) => { if (!open) { setEditor(null); setEditorError(null); } }}>
+      <Dialog open={editor !== null} disablePointerDismissal onOpenChange={(open) => { if (!open) { setEditor(null); setEditorError(null); } }}>
         <DialogContent className="sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle>{editor?.originalId ? "编辑模型价格" : "新增模型价格"}</DialogTitle>

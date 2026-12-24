@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { StatsView } from "@/components/dashboard/stats-view";
+import { StatsView, type StatsCalendarState } from "@/components/dashboard/stats-view";
 import { CrossBreakdown } from "@/components/dashboard/widgets/cross-breakdown";
 import { GroupTable } from "@/components/dashboard/widgets/group-table";
 import { ShareDonut } from "@/components/dashboard/widgets/share-donut";
@@ -24,6 +24,8 @@ export function TokensPage({
   tab,
   stats,
   statsLoading,
+  calendarState,
+  onCalendarStateChange,
   onTabChange,
   onLogs,
   onViewDayLogs,
@@ -32,6 +34,8 @@ export function TokensPage({
   tab: TokensTab;
   stats: UsageStatsView | null;
   statsLoading: boolean;
+  calendarState: StatsCalendarState;
+  onCalendarStateChange: (state: StatsCalendarState) => void;
   onTabChange: (tab: TokensTab) => void;
   onLogs: (dimension: "provider" | "harness" | "project", key: string) => void;
   onViewDayLogs: (day: string) => void;
@@ -69,7 +73,7 @@ export function TokensPage({
       </div>
       <div id="tokens-panel" role="tabpanel" aria-labelledby={`tokens-tab-${tab}`} className="space-y-5">
         {tab === "calendar" ? (
-          statsLoading && stats === null ? <div className="panel p-5"><Skeleton className="h-8 w-72" /><Skeleton className="mt-6 h-10 w-full" />{Array.from({ length: 5 }, (_, index) => <Skeleton key={index} className="mt-3 h-12 w-full" />)}</div> : <StatsView stats={stats} onViewDayLogs={onViewDayLogs} />
+          statsLoading && stats === null ? <div className="panel p-5"><Skeleton className="h-8 w-72" /><Skeleton className="mt-6 h-10 w-full" />{Array.from({ length: 5 }, (_, index) => <Skeleton key={index} className="mt-3 h-12 w-full" />)}</div> : <StatsView stats={stats} calendarState={calendarState} onCalendarStateChange={onCalendarStateChange} onViewDayLogs={onViewDayLogs} />
         ) : (
           <>
             <div className="grid items-stretch gap-5 xl:grid-cols-[minmax(300px,1fr)_minmax(0,2fr)]">

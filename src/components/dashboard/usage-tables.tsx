@@ -72,19 +72,29 @@ export function EmptyRow({
 const RECORDS_PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 
 export function RequestPagination({ total, page, pageSize, onPageChange, onPageSizeChange }: Pick<LogPageProps, "page" | "pageSize" | "onPageChange" | "onPageSizeChange"> & { total: number }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const keepListTopVisible = (change: () => void) => {
+    const container = rootRef.current?.closest("section") ?? rootRef.current?.parentElement ?? null;
+    change();
+    window.requestAnimationFrame(() => {
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.top < 0 || rect.top > window.innerHeight) container.scrollIntoView({ block: "start" });
+    });
+  };
   return (
-    <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-t border-border/70 px-3 py-2 text-xs text-muted-foreground sm:px-5">
+    <div ref={rootRef} className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-t border-border/70 px-3 py-2 text-xs text-muted-foreground sm:px-5">
       <span>共 {total.toLocaleString("zh-CN")} 条 · 每页 {pageSize} 条</span>
       <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-4">
-        <Select value={String(pageSize)} onValueChange={(value) => { if (value !== null) onPageSizeChange(Number(value)); }}>
+        <Select value={String(pageSize)} onValueChange={(value) => { if (value !== null) keepListTopVisible(() => onPageSizeChange(Number(value))); }}>
           <SelectTrigger size="sm" className="border-border/70 text-xs" aria-label="每页条数"><SelectValue>{`${pageSize} 条/页`}</SelectValue></SelectTrigger>
           <SelectContent side="top" align="end">{RECORDS_PAGE_SIZE_OPTIONS.map((option) => <SelectItem key={option} value={String(option)} className="text-xs">{option} 条/页</SelectItem>)}</SelectContent>
         </Select>
         <div className="flex items-center gap-2">
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="上一页" disabled={page === 0} onClick={() => onPageChange(Math.max(0, page - 1))}><ChevronLeft /></Button>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="上一页" disabled={page === 0} onClick={() => keepListTopVisible(() => onPageChange(Math.max(0, page - 1)))}><ChevronLeft /></Button>
           <span className="min-w-20 text-center tabular-nums">第 <span className="mx-0.5">{page + 1} / {pageCount}</span> 页</span>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="下一页" disabled={page >= pageCount - 1} onClick={() => onPageChange(Math.min(pageCount - 1, page + 1))}><ChevronRight /></Button>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="下一页" disabled={page >= pageCount - 1} onClick={() => keepListTopVisible(() => onPageChange(Math.min(pageCount - 1, page + 1)))}><ChevronRight /></Button>
         </div>
       </div>
     </div>

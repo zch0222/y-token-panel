@@ -546,7 +546,7 @@ function ProviderDialog({
   const selfHostedPresets = BALANCE_PROVIDER_PRESETS.filter((item) => !isFixedBalancePreset(item));
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog open={open} disablePointerDismissal onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-[480px]">
         <DialogHeader>
           <DialogTitle>

@@ -137,6 +137,15 @@ export function DshProviderWorkbench({
     () => DSH_CATALOG_PROVIDER_IDS.filter((id) => !takenProviderIds.has(id)),
     [takenProviderIds],
   );
+  const catalogInitialDraft = useMemo<ProviderDraft>(() => ({
+    id: availableCatalogIds[0] ?? "",
+    displayName: "",
+    api: "",
+    baseUrl: "",
+    apiKeyEnv: "",
+    apiKey: "",
+    clearApiKey: false,
+  }), [availableCatalogIds]);
 
   const initialDraft = useMemo(() => providerDraftFrom(existing), [existing]);
   const initialModels = useMemo<ModelDraft[]>(
@@ -161,22 +170,33 @@ export function DshProviderWorkbench({
   const [modelSearch, setModelSearch] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingCancelCreate, setConfirmingCancelCreate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [settingDefaultUid, setSettingDefaultUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const isCatalogCreate = creating && createKind === "catalog";
+  const activeInitialSnapshot = useMemo(
+    () => isCatalogCreate ? serializeDraftSnapshot(catalogInitialDraft, []) : initialSnapshot,
+    [isCatalogCreate, catalogInitialDraft, initialSnapshot],
+  );
   const isDirty = useMemo(
-    () => serializeDraftSnapshot(draft, models) !== initialSnapshot,
-    [draft, models, initialSnapshot],
+    () => serializeDraftSnapshot(draft, models) !== activeInitialSnapshot,
+    [draft, models, activeInitialSnapshot],
   );
 
   useEffect(() => {
-    onDirtyChange(isDirty || creating);
-  }, [isDirty, creating, onDirtyChange]);
+    onDirtyChange(isDirty);
+  }, [isDirty, onDirtyChange]);
 
-  const isCatalogCreate = creating && createKind === "catalog";
+  const modelRowRefs = useRef(new Map<string, HTMLDivElement>());
+  const scrollToModel = useCallback((uid: string) => {
+    window.setTimeout(() => {
+      modelRowRefs.current.get(uid)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 0);
+  }, []);
   const isCatalogRoute =
     existing !== null
       ? existing.catalog
@@ -217,16 +237,7 @@ export function DshProviderWorkbench({
       return;
     }
     if (kind === "catalog") {
-      const firstAvailable = availableCatalogIds[0] ?? "";
-      setDraft({
-        id: firstAvailable,
-        displayName: "",
-        api: "",
-        baseUrl: "",
-        apiKeyEnv: "",
-        apiKey: "",
-        clearApiKey: false,
-      });
+      setDraft({ ...catalogInitialDraft });
       setModels([]);
       setExpandedUids(new Set());
     } else {
@@ -238,12 +249,19 @@ export function DshProviderWorkbench({
   };
 
   const resetDraft = () => {
-    setDraft(initialDraft);
-    setModels(initialModels);
+    setDraft(isCatalogCreate ? { ...catalogInitialDraft } : initialDraft);
+    setModels(isCatalogCreate ? [] : initialModels);
     setExpandedUids(new Set());
     setError(null);
     setConfirmingDelete(false);
+    setConfirmingCancelCreate(false);
     setShowApiKey(false);
+  };
+
+  const requestCancelCreate = () => {
+    if (!onCancelCreate) return;
+    if (isDirty) setConfirmingCancelCreate(true);
+    else onCancelCreate();
   };
 
   const activeCredentialRef = useMemo(() => {
@@ -272,6 +290,8 @@ export function DshProviderWorkbench({
         )
       ) {
         setExpandedUids(new Set(models.map((model) => model.uid)));
+        const target = models.find((model) => model.id && validation.includes(model.id)) ?? models[0];
+        if (target) scrollToModel(target.uid);
       }
       return;
     }
@@ -317,8 +337,10 @@ export function DshProviderWorkbench({
     existing,
     models,
     onSaved,
+    setError,
     setExpandedUids,
     takenProviderIds,
+    scrollToModel,
   ]);
 
   // Ctrl+S / Cmd+S 快捷键直接保存（与 Kimi Code 工作台一致）。
@@ -509,6 +531,16 @@ export function DshProviderWorkbench({
         </div>
       )}
 
+      {confirmingCancelCreate && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/12 px-4 py-2.5 text-xs">
+          <span>当前填写的内容尚未保存，确定放弃并取消新建吗？</span>
+          <div className="flex items-center gap-1.5">
+            <Button type="button" variant="outline" size="xs" onClick={() => setConfirmingCancelCreate(false)}>继续编辑</Button>
+            <Button type="button" variant="destructive" size="xs" onClick={() => { setConfirmingCancelCreate(false); onCancelCreate?.(); }}>放弃并取消</Button>
+          </div>
+        </div>
+      )}
+
       {/* 顶部标题与操作栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-5 py-3.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -625,7 +657,7 @@ export function DshProviderWorkbench({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={onCancelCreate}
+              onClick={requestCancelCreate}
             >
               <X />
               取消
@@ -636,21 +668,6 @@ export function DshProviderWorkbench({
 
       {/* 主体内容区 */}
       <div className="space-y-6 p-5">
-        {error !== null && (
-          <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-            <CircleAlert className="mt-0.5 size-4 shrink-0" />
-            <span className="flex-1">{error}</span>
-            <button
-              type="button"
-              onClick={() => setError(null)}
-              className="text-destructive/70 hover:text-destructive"
-              aria-label="关闭错误提示"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
-        )}
-
         {/* Section 1: 路由与连接 */}
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1201,8 +1218,14 @@ export function DshProviderWorkbench({
                         ? "请先保存或重置修改，再将磁盘上的模型设为默认"
                         : undefined;
                   return (
-                    <DshModelRow
+                    <div
                       key={model.uid}
+                      ref={(node) => {
+                        if (node) modelRowRefs.current.set(model.uid, node);
+                        else modelRowRefs.current.delete(model.uid);
+                      }}
+                    >
+                    <DshModelRow
                       model={model}
                       index={models.findIndex((item) => item.uid === model.uid)}
                       protocol={draft.api || ""}
@@ -1223,6 +1246,7 @@ export function DshProviderWorkbench({
                       setDefaultDisabledReason={defaultDisabledReason}
                       settingDefault={settingDefaultUid === model.uid}
                     />
+                    </div>
                   );
                 })}
               </div>
@@ -1238,18 +1262,26 @@ export function DshProviderWorkbench({
       </div>
 
       {/* 底部粘性保存条（有未保存修改或新建模式时出现） */}
-      {(isDirty || creating) && (
+      {(isDirty || creating || error !== null) && (
         <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-card/95 px-5 py-3 backdrop-blur-sm">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="size-2 rounded-full bg-amber-500" />
-            <span>
-              {creating
-                ? isCatalogCreate
-                  ? "选择内置目录提供商并填写凭据后保存；新路由写入 llm-pi-ai.config.providers"
-                  : "填写路由信息与至少 1 个模型后保存；新路由写入 llm-pi-ai.config.providers"
-                : "检测到未保存的修改（支持 Ctrl+S 快速保存）"}
-            </span>
-          </div>
+          {error !== null ? (
+            <div role="alert" className="flex flex-1 items-center gap-2 text-xs text-danger">
+              <CircleAlert className="size-3.5 shrink-0" />
+              <span className="flex-1">{error}</span>
+              <button type="button" onClick={() => setError(null)} aria-label="关闭错误提示" className="text-danger/70 hover:text-danger"><X className="size-3.5" /></button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="size-2 rounded-full bg-amber-500" />
+              <span>
+                {creating
+                  ? isCatalogCreate
+                    ? "选择内置目录提供商并填写凭据后保存；新路由写入 llm-pi-ai.config.providers"
+                    : "填写路由信息与至少 1 个模型后保存；新路由写入 llm-pi-ai.config.providers"
+                  : "检测到未保存的修改（支持 Ctrl+S 快速保存）"}
+              </span>
+            </div>
+          )}
           <div className="flex items-center gap-2">
             {creating ? (
               onCancelCreate && (
@@ -1258,7 +1290,7 @@ export function DshProviderWorkbench({
                   variant="outline"
                   size="sm"
                   disabled={saving}
-                  onClick={onCancelCreate}
+                  onClick={requestCancelCreate}
                 >
                   取消
                 </Button>

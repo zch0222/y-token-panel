@@ -163,6 +163,7 @@ export function PresetEditor({
   const [bottomTab, setBottomTab] = useState<BottomTab>("preview");
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingCancelCreate, setConfirmingCancelCreate] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -191,8 +192,8 @@ export function PresetEditor({
   }, [draft.kcodeFields, kcodeFieldsError]);
 
   useEffect(() => {
-    onDirtyChange(isDirty || creating);
-  }, [isDirty, creating, onDirtyChange]);
+    onDirtyChange(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   /** 用草稿里的规则试一个模型 ID：解释「这条预设会不会被它匹配到」。 */
   const matchTestModelId = matchTest.trim();
@@ -206,6 +207,13 @@ export function PresetEditor({
     setMatchTest("");
     setError(null);
     setConfirmingDelete(false);
+    setConfirmingCancelCreate(false);
+  };
+
+  const requestCancelCreate = () => {
+    if (!onCancelCreate) return;
+    if (isDirty) setConfirmingCancelCreate(true);
+    else onCancelCreate();
   };
 
   const save = useCallback(async () => {
@@ -300,6 +308,16 @@ export function PresetEditor({
         </div>
       )}
 
+      {confirmingCancelCreate && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/12 px-4 py-2.5 text-xs">
+          <span>当前填写的内容尚未保存，确定放弃并取消新建吗？</span>
+          <div className="flex items-center gap-1.5">
+            <Button type="button" variant="outline" size="xs" onClick={() => setConfirmingCancelCreate(false)}>继续编辑</Button>
+            <Button type="button" variant="destructive" size="xs" onClick={() => { setConfirmingCancelCreate(false); onCancelCreate?.(); }}>放弃并取消</Button>
+          </div>
+        </div>
+      )}
+
       {/* 顶部标题与操作栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-5 py-3.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -381,7 +399,7 @@ export function PresetEditor({
             ))}
 
           {creating && onCancelCreate && (
-            <Button type="button" variant="ghost" size="sm" onClick={onCancelCreate}>
+            <Button type="button" variant="ghost" size="sm" onClick={requestCancelCreate}>
               <X />
               取消
             </Button>
@@ -898,7 +916,7 @@ export function PresetEditor({
                   variant="outline"
                   size="sm"
                   disabled={saving}
-                  onClick={onCancelCreate}
+                  onClick={requestCancelCreate}
                 >
                   取消
                 </Button>

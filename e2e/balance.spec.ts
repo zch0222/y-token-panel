@@ -15,7 +15,7 @@ function providerView(name = "E2E Provider") {
 }
 
 async function openBalance(page: Page) {
-  await page.getByRole("button", { name: "余额查询", exact: true }).click();
+  await page.getByRole("link", { name: "余额查询", exact: true }).click();
   await expect(page.getByRole("heading", { name: "余额查询" })).toBeVisible();
 }
 

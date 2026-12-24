@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronsDownUp,
@@ -124,6 +124,7 @@ export function ProviderWorkbench({
   const [modelSearch, setModelSearch] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingCancelCreate, setConfirmingCancelCreate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -134,8 +135,17 @@ export function ProviderWorkbench({
   );
 
   useEffect(() => {
-    onDirtyChange(isDirty || creating);
-  }, [isDirty, creating, onDirtyChange]);
+    onDirtyChange(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  const modelRowRefs = useRef(new Map<string, HTMLDivElement>());
+  const showModelError = useCallback((uid: string, message: string) => {
+    setError(message);
+    setExpandedUids((prev) => new Set(prev).add(uid));
+    window.setTimeout(() => {
+      modelRowRefs.current.get(uid)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 0);
+  }, []);
 
   const takenProviderIds = useMemo(
     () => new Set(view.providers.map((p) => p.id)),
@@ -181,6 +191,13 @@ export function ProviderWorkbench({
     setExpandedUids(new Set());
     setError(null);
     setConfirmingDelete(false);
+    setConfirmingCancelCreate(false);
+  };
+
+  const requestCancelCreate = () => {
+    if (!onCancelCreate) return;
+    if (isDirty) setConfirmingCancelCreate(true);
+    else onCancelCreate();
   };
 
   const save = useCallback(async () => {
@@ -201,30 +218,25 @@ export function ProviderWorkbench({
     for (const model of models) {
       const k = model.key.trim();
       if (k === "") {
-        setError("每个模型都需要填写别名键");
-        setExpandedUids((prev) => new Set(prev).add(model.uid));
+        showModelError(model.uid, "每个模型都需要填写别名键");
         return;
       }
       if (seen.has(k)) {
-        setError(`模型别名键「${k}」重复`);
-        setExpandedUids((prev) => new Set(prev).add(model.uid));
+        showModelError(model.uid, `模型别名键「${k}」重复`);
         return;
       }
       if (otherProviderModelKeys.has(k)) {
-        setError(`模型别名键「${k}」已被其他供应商占用`);
-        setExpandedUids((prev) => new Set(prev).add(model.uid));
+        showModelError(model.uid, `模型别名键「${k}」已被其他供应商占用`);
         return;
       }
       seen.add(k);
       if (model.model.trim() === "") {
-        setError(`模型「${k}」缺少真实模型 ID`);
-        setExpandedUids((prev) => new Set(prev).add(model.uid));
+        showModelError(model.uid, `模型「${k}」缺少真实模型 ID`);
         return;
       }
       const ctx = Number(model.maxContextSize);
       if (!Number.isInteger(ctx) || ctx <= 0) {
-        setError(`模型「${k}」的最大上下文必须是正整数`);
-        setExpandedUids((prev) => new Set(prev).add(model.uid));
+        showModelError(model.uid, `模型「${k}」的最大上下文必须是正整数`);
         return;
       }
     }
@@ -282,6 +294,7 @@ export function ProviderWorkbench({
     onSaved,
     otherProviderModelKeys,
     takenProviderIds,
+    showModelError,
   ]);
 
   // Ctrl+S / Cmd+S 快捷键直接保存
@@ -449,6 +462,16 @@ export function ProviderWorkbench({
         </div>
       )}
 
+      {confirmingCancelCreate && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/12 px-4 py-2.5 text-xs">
+          <span>当前填写的内容尚未保存，确定放弃并取消新建吗？</span>
+          <div className="flex items-center gap-1.5">
+            <Button type="button" variant="outline" size="xs" onClick={() => setConfirmingCancelCreate(false)}>继续编辑</Button>
+            <Button type="button" variant="destructive" size="xs" onClick={() => { setConfirmingCancelCreate(false); onCancelCreate?.(); }}>放弃并取消</Button>
+          </div>
+        </div>
+      )}
+
       {/* 顶部标题与操作栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-5 py-3.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -559,7 +582,7 @@ export function ProviderWorkbench({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={onCancelCreate}
+              onClick={requestCancelCreate}
             >
               <X />
               取消
@@ -570,21 +593,6 @@ export function ProviderWorkbench({
 
       {/* 主体内容区 */}
       <div className="space-y-6 p-5">
-        {error !== null && (
-          <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-            <CircleAlert className="mt-0.5 size-4 shrink-0" />
-            <span className="flex-1">{error}</span>
-            <button
-              type="button"
-              onClick={() => setError(null)}
-              className="text-destructive/70 hover:text-destructive"
-              aria-label="关闭错误提示"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
-        )}
-
         {/* Section 1: 连接配置 */}
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -937,8 +945,14 @@ export function ProviderWorkbench({
               }
 
               return (
-                <ModelAccordionRow
+                <div
                   key={model.uid}
+                  ref={(node) => {
+                    if (node) modelRowRefs.current.set(model.uid, node);
+                    else modelRowRefs.current.delete(model.uid);
+                  }}
+                >
+                <ModelAccordionRow
                   draft={model}
                   providerId={draft.id}
                   presets={presets}
@@ -990,6 +1004,7 @@ export function ProviderWorkbench({
                   savingPreset={busyAction === `save-preset:${model.uid}`}
                   onOpenPresets={onOpenPresets}
                 />
+                </div>
               );
             })}
 
@@ -1003,16 +1018,24 @@ export function ProviderWorkbench({
       </div>
 
       {/* 底部粘性保存条（有未保存修改或新建模式时出现） */}
-      {(isDirty || creating) && (
+      {(isDirty || creating || error !== null) && (
         <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-card/95 px-5 py-3 backdrop-blur-sm">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="size-2 rounded-full bg-amber-500" />
-            <span>
-              {creating
-                ? "填写连接信息与至少 1 个模型后即可保存"
-                : "检测到未保存的修改（支持 Ctrl+S 快速保存）"}
-            </span>
-          </div>
+          {error !== null ? (
+            <div role="alert" className="flex flex-1 items-center gap-2 text-xs text-danger">
+              <CircleAlert className="size-3.5 shrink-0" />
+              <span className="flex-1">{error}</span>
+              <button type="button" onClick={() => setError(null)} aria-label="关闭错误提示" className="text-danger/70 hover:text-danger"><X className="size-3.5" /></button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="size-2 rounded-full bg-amber-500" />
+              <span>
+                {creating
+                  ? "填写连接信息与至少 1 个模型后即可保存"
+                  : "检测到未保存的修改（支持 Ctrl+S 快速保存）"}
+              </span>
+            </div>
+          )}
           <div className="flex items-center gap-2">
             {creating ? (
               onCancelCreate && (
@@ -1021,7 +1044,7 @@ export function ProviderWorkbench({
                   variant="outline"
                   size="sm"
                   disabled={saving}
-                  onClick={onCancelCreate}
+                  onClick={requestCancelCreate}
                 >
                   取消
                 </Button>

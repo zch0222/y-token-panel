@@ -20,12 +20,14 @@ export function useDashboardRoute() {
     };
   }, []);
 
-  const navigate = useCallback((next: DashboardRoute) => {
+  const navigate = useCallback((next: DashboardRoute, options?: { state?: Record<string, unknown> }) => {
     const normalized = normalizeDashboardRoute(next);
-    window.history.pushState(null, "", serializeDashboardRoute(normalized));
+    const viewChanged = route.view !== normalized.view;
+    const sessionChanged = route.session?.harness !== normalized.session?.harness || route.session?.id !== normalized.session?.id;
+    window.history.pushState(options?.state ?? null, "", serializeDashboardRoute(normalized));
     setRoute(normalized);
-    window.scrollTo(0, 0);
-  }, []);
+    if (viewChanged || sessionChanged) window.scrollTo(0, 0);
+  }, [route.view, route.session]);
 
   const update = useCallback((next: DashboardRoute) => {
     const normalized = normalizeDashboardRoute(next);

@@ -89,7 +89,7 @@ test("总览以速度和首 Token 为先，筛选、趋势指标与深色模式�
 test("请求日志全量排序、分页、局部筛选、详情和导出共用条件", async ({ page }) => {
   const requests = await mockUsageApi(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "请求日志", exact: true }).first().click();
+  await page.getByRole("link", { name: "请求日志", exact: true }).first().click();
 
   await expect(page.getByRole("heading", { name: "请求日志" })).toBeVisible();
   await expect(page.getByRole("button", { name: "首字 排序" })).toBeVisible();
@@ -297,7 +297,7 @@ test("390px 移动端使用 KPI 2×2、日志卡片和草稿筛选面板", async
   await sheet.getByRole("button", { name: "应用筛选" }).click();
   await expect.poll(() => requests.some((url) => url.pathname === "/api/usage/query" && url.searchParams.get("harness") === "claude")).toBe(true);
 
-  await page.getByRole("button", { name: "日志", exact: true }).click();
+  await page.getByRole("link", { name: "日志", exact: true }).click();
   await expect(page.locator("tbody")).toBeHidden();
   await page.getByLabel("日志排序字段").click();
   await page.getByRole("option", { name: "估算成本", exact: true }).click();
