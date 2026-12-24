@@ -45,6 +45,7 @@ export function GlobalSettingsBar({ view, onChanged }: GlobalSettingsBarProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [poolOpen, setPoolOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState<"config" | "pool" | null>(null);
 
   const allModels = useMemo(
     () =>
@@ -377,20 +378,44 @@ export function GlobalSettingsBar({ view, onChanged }: GlobalSettingsBarProps) {
               </SelectContent>
             </Select>
             {secondaryDefault && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                disabled={busy}
-                title="清空子代理配置"
-                aria-label="清空子代理配置"
-                onClick={() =>
-                  void patch({ secondaryModel: null }, "已清空子代理模型配置")
-                }
-                className="shrink-0 text-muted-foreground hover:text-destructive"
-              >
-                <X className="size-3.5" />
-              </Button>
+              confirmClear === "config" ? (
+                <div className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-destructive/40 bg-destructive/10 px-1.5 py-0.5">
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="xs"
+                    disabled={busy}
+                    onClick={() => {
+                      setConfirmClear(null);
+                      void patch({ secondaryModel: null }, "已清空子代理模型配置");
+                    }}
+                  >
+                    确认清空
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={busy}
+                    onClick={() => setConfirmClear(null)}
+                  >
+                    取消
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={busy}
+                  title="清空子代理配置"
+                  aria-label="清空子代理配置"
+                  onClick={() => setConfirmClear("config")}
+                  className="shrink-0 text-muted-foreground hover:text-destructive"
+                >
+                  <X className="size-3.5" />
+                </Button>
+              )
             )}
           </div>
         </div>
@@ -405,18 +430,43 @@ export function GlobalSettingsBar({ view, onChanged }: GlobalSettingsBarProps) {
               的候选模型（已选 {secondaryKeys.length} 个）
             </div>
             {secondaryKeys.length > 0 && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                onClick={() =>
-                  void patch({ secondaryModel: null }, "已清空子代理模型池")
-                }
-                className="text-muted-foreground hover:text-destructive"
-              >
-                清空池
-              </Button>
+              confirmClear === "pool" ? (
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs text-destructive">
+                  <span>确认清空整个模型池（{secondaryKeys.length} 项）？</span>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="xs"
+                    disabled={busy}
+                    onClick={() => {
+                      setConfirmClear(null);
+                      void patch({ secondaryModel: null }, "已清空子代理模型池");
+                    }}
+                  >
+                    确认清空
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={busy}
+                    onClick={() => setConfirmClear(null)}
+                  >
+                    取消
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => setConfirmClear("pool")}
+                  className="text-muted-foreground hover:text-destructive"
+                >
+                  清空池
+                </Button>
+              )
             )}
           </div>
           {allModels.length === 0 ? (

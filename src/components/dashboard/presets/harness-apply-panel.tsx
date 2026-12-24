@@ -11,7 +11,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { kcodeModelFieldsFromPreset } from "@/lib/harness-config/kcode-preset-adapter";
+import {
+  KCODE_PRESET_FIELD_LABELS,
+  kcodeModelFieldsFromPreset,
+} from "@/lib/harness-config/kcode-preset-adapter";
 import {
   modelPresetSampleModelId,
   type ModelPreset,
@@ -23,7 +26,16 @@ import {
   kcodeApi,
   str,
   type KcodeView,
+  type TomlValue,
 } from "@/components/dashboard/kcode/types";
+
+const DIFF_IGNORED_KEYS = new Set(["provider", "has_api_key", "api_key_masked"]);
+
+function shortValue(value: unknown): string {
+  if (value === undefined) return "（未设置）";
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text;
+}
 
 /**
  * 把一条已保存的预设直接写进 Kimi Code：选供应商、给出模型 ID 与别名键，
@@ -38,6 +50,7 @@ export function HarnessApplyPanel({ preset }: { preset: ModelPreset }) {
   // 用户手动改过别名后不再跟随自动生成；改回与自动值相同则恢复跟随。
   const [aliasOverride, setAliasOverride] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -94,6 +107,35 @@ export function HarnessApplyPanel({ preset }: { preset: ModelPreset }) {
     blockedReason = `别名键「${trimmedAlias}」已被供应商 ${aliasOwner.id} 占用`;
   }
 
+  // model 放在预设字段之后：预设里的专属字段不能改写真实模型 ID。
+  const nextModel: TomlValue = {
+    ...kcodeModelFieldsFromPreset(preset, trimmedModelId),
+    model: trimmedModelId,
+  };
+  const existingModel = overwriting
+    ? aliasOwner.models[trimmedAlias]
+    : undefined;
+  const targetSignature = `${activeProvider}\n${trimmedAlias}\n${trimmedModelId}\n${preset.id}`;
+  const confirmingOverwrite = confirmTarget === targetSignature && overwriting;
+
+  const overwriteDiff: { key: string; label: string; before: string; after: string; removed: boolean }[] = [];
+  if (existingModel) {
+    const keys = new Set([...Object.keys(existingModel), ...Object.keys(nextModel)]);
+    for (const key of keys) {
+      if (DIFF_IGNORED_KEYS.has(key)) continue;
+      const before = existingModel[key];
+      const after = nextModel[key];
+      if (JSON.stringify(before) === JSON.stringify(after)) continue;
+      overwriteDiff.push({
+        key,
+        label: (KCODE_PRESET_FIELD_LABELS as Record<string, string>)[key] ?? key,
+        before: shortValue(before),
+        after: after === undefined ? "（删除）" : shortValue(after),
+        removed: after === undefined,
+      });
+    }
+  }
+
   const write = async () => {
     if (blockedReason !== null) return;
     setWriting(true);
@@ -106,14 +148,11 @@ export function HarnessApplyPanel({ preset }: { preset: ModelPreset }) {
           method: "PUT",
           body: JSON.stringify({
             key: trimmedAlias,
-            // model 放在预设字段之后：预设里的专属字段不能改写真实模型 ID。
-            model: {
-              ...kcodeModelFieldsFromPreset(preset, trimmedModelId),
-              model: trimmedModelId,
-            },
+            model: nextModel,
           }),
         },
       );
+      setConfirmTarget(null);
       setNotice(
         `已写入 Kimi Code：${trimmedAlias}（${overwriting ? "覆盖原有配置" : "新增模型"}）`,
       );
@@ -207,13 +246,61 @@ export function HarnessApplyPanel({ preset }: { preset: ModelPreset }) {
           size="lg"
           disabled={writing || blockedReason !== null}
           title={blockedReason ?? `把预设写进 ${activeProvider} 名下的 ${trimmedAlias}`}
-          onClick={() => void write()}
+          onClick={() => {
+            if (overwriting) setConfirmTarget(targetSignature);
+            else void write();
+          }}
           className="w-full xl:w-auto"
         >
           {writing ? <Loader2 className="animate-spin" /> : <Check />}
-          写入 Kimi Code 配置
+          {overwriting ? "覆盖已有模型…" : "写入 Kimi Code 配置"}
         </Button>
       </div>
+
+      {confirmingOverwrite && (
+        <div className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
+          <div className="text-xs font-medium text-destructive">
+            确认用预设覆盖 models.&quot;{trimmedAlias}&quot;？整条替换，以下字段会被修改或删除：
+          </div>
+          {overwriteDiff.length > 0 ? (
+            <ul className="space-y-1 text-xs">
+              {overwriteDiff.map((item) => (
+                <li key={item.key} className="flex flex-wrap items-baseline gap-x-1.5 break-all">
+                  <span className="font-medium">{item.label}</span>
+                  <code className="text-muted-foreground">({item.key})</code>
+                  <span className="text-muted-foreground">：</span>
+                  <code className={cn(item.removed && "line-through text-muted-foreground")}>{item.before}</code>
+                  <span className="text-muted-foreground">→</span>
+                  <code className={cn("font-medium", item.removed ? "text-destructive" : "text-foreground")}>{item.after}</code>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">预设字段与现有配置一致，不会改动任何字段。</p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={writing}
+              onClick={() => void write()}
+            >
+              {writing ? <Loader2 className="animate-spin" /> : <Check />}
+              确认覆盖
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={writing}
+              onClick={() => setConfirmTarget(null)}
+            >
+              取消
+            </Button>
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
         {blockedReason !== null && view !== null ? (
