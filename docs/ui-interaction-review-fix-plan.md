@@ -4,7 +4,7 @@
 > 基线提交：`1944748`（`feat/ui-redesign`）  
 > 适用范围：全部 11 个页面，含桌面、平板和手机宽度  
 > 参考：[UI 重设计方案 v3](./Y%20Token%20Panel%20·%20UI%20重设计方案%20v3.md)（下文称“设计稿”）  
-> 状态：A–E 类已全部修复
+> 状态：A–E 类已实施；2026-12-25 复查，22 项到位，10 项有遗留或新问题，见[第 10 节](#review)
 
 截图用虚构数据拍摄。红框和红底白字是标注，不是界面内容；本机路径已替换成 `C:\Users\demo`。
 
@@ -588,3 +588,208 @@ A1、A2、A3、A7、B1、B4、B5、B8、C4 都要改 `usage-dashboard.tsx`，按
 - 从排行跳转带上的模型、供应商等条件，会保留到其他页面（第 5 节）。
 - 日志搜索词不写进网址（13.3 节）。
 - 手机日志卡片不显示速度和首字，放在详情里（10.2 节）。
+
+---
+
+<a id="review"></a>
+
+## 10. 复查：遗留和新问题
+
+> 复查日期：2026-12-25  
+> 复查范围：`1944748..5d640a7`，本节行号以 `5d640a7` 为准
+
+32 项里有 22 项修复到位，另外 10 项有遗留或带出了新问题：A1、A6、A9、B2、B3、B4、B6、D1、E3、E4。
+
+R1–R7 会丢内容、丢设置或误导用户，建议合并前先修。R8–R18 影响较小，其中 R15–R18 是已到位项里的小问题。
+
+| 编号 | 对应 | 问题 | 主要改动位置 |
+| --- | --- | --- | --- |
+| [R1](#r1) | A1、B6 | DeepSeek Harness 新建时切换类型，草稿仍会丢 | `dsh/provider-workbench.tsx` |
+| [R2](#r2) | A6 | 子代理下拉框仍能一键清空模型池 | `global-settings-bar.tsx` |
+| [R3](#r3) | B4 | 在当日日志里改的时间会被丢掉 | `usage-dashboard.tsx`、`use-dashboard-route.ts` |
+| [R4](#r4) | B3 | 首次导入时误报没有数据源 | `usage-dashboard.tsx` |
+| [R5](#r5) | E3 | 断网点“立即同步”仍是英文报错 | `usage-refresh-controller.ts` |
+| [R6](#r6) | B6 | 点底部的“取消”像没反应 | 三个编辑器 |
+| [R7](#r7) | B2 | 校验失败时滚错模型，也看不到原因 | `dsh/provider-workbench.tsx`、三个编辑器 |
+| [R8–R18](#r8) | 见各条 | 影响较小的问题 | 见各条 |
+
+<a id="r1"></a>
+
+### R1 新建时切换类型，草稿仍会丢（A1、B6）
+
+![切换类型后换供应商，填的内容没了](./ui-interaction-review/r1-dsh-draft-lost.png)
+
+**问题**：DeepSeek Harness 新建供应商时，填好自定义表单，再切到“内置目录提供商”。这时换供应商、去别的页面、点“取消”或关闭网页，都没有提醒，填的内容直接丢失。
+
+**原因**：未保存判断只看当前显示的类型（[dsh/provider-workbench.tsx:185](../src/components/dashboard/dsh/provider-workbench.tsx#L185)）。B6 把上报条件从 `isDirty || creating` 改成 `isDirty` 之后，暂存在 `createDraftsRef` 里的另一份草稿就不算未保存了。
+
+**修复**：
+
+1. `createDraftsRef` 改成 state，内容变化时才会重新判断。
+2. 两种类型都和各自的初始值比较，任意一份改过就算未保存。下面的 `initialSnapshots` 按类型存初始值的快照：
+
+   ```ts
+   const otherKind: CreateKind = createKind === "custom" ? "catalog" : "custom";
+   const other = creating ? createDrafts[otherKind] : undefined;
+   const isDirty =
+     serializeDraftSnapshot(draft, models) !== initialSnapshots[createKind] ||
+     (other !== undefined && serializeDraftSnapshot(other.draft, other.models) !== initialSnapshots[otherKind]);
+   ```
+
+3. 换供应商、换页面、取消和 `beforeunload` 本来就用 `isDirty`，不用另外改。
+
+<a id="r2"></a>
+
+### R2 子代理下拉框仍能一键清空模型池（A6）
+
+![下拉框选“未配置”后，整个模型池被清空](./ui-interaction-review/r2-secondary-cleared.png)
+
+**问题**：两个清空按钮加了确认，旁边的下拉框没有。选“未配置（跟随主模型）”会立刻写入文件，选好的模型池也一起删掉，不能撤销。
+
+**原因**：这个选项直接提交 `secondaryModel: null`（[global-settings-bar.tsx:341](../src/components/dashboard/kcode/global-settings-bar.tsx#L341)）。
+
+**修复**：选中时只打开已有的确认，不写入：
+
+```ts
+if (value === "__none__") {
+  setConfirmClear("config");
+  return;
+}
+```
+
+确认旁边补一句影响，例如“模型池里的 3 个模型也会移除”。× 按钮用的是同一个确认，会一起生效。
+
+<a id="r3"></a>
+
+### R3 在当日日志里改的时间会被丢掉（B4）
+
+![改成近 30 天，点总览又变回近 7 天](./ui-interaction-review/r3-day-range-override.png)
+
+**问题**：
+
+- 从日历点“查看当日日志”，再手动把时间改成近 30 天，离开日志后又变回进来前的范围。
+- 进日志后刷新网页，或去会话页再用浏览器后退，之后打开总览，总览仍停在那一天，B4 的原问题还在。中键点侧边栏打开的新标签页也一样。
+
+**原因**：原来的范围只记在组件的 ref 里（[usage-dashboard.tsx:68](../src/components/dashboard/usage-dashboard.tsx#L68)）。离开日志时只要有备份就还原，不管用户有没有改过（[usage-dashboard.tsx:94](../src/components/dashboard/usage-dashboard.tsx#L94)）；刷新网页或离开过日志页，备份又没了。侧边栏链接直接按当前范围生成（[sidebar.tsx:114](../src/components/dashboard/sidebar.tsx#L114)）。
+
+**修复**：
+
+1. 在 `DashboardRoute` 里加一个可选字段 `returnRange`，进入当日日志时记下原来的范围。它不写进网址，而是随 `pushState`、`replaceState` 存进 `history.state`，页面加载和 `popstate` 时再读回来，这样刷新和后退都不会丢。
+2. 用户在日志页改了时间范围，就清掉 `returnRange`；只改其他条件时保留。
+3. 离开日志页时用它还原。切换页面和生成侧边栏链接共用同一个函数算目标路由。
+4. `update()` 现在会用 `null` 覆盖 `history.state`（[use-dashboard-route.ts:34](../src/components/dashboard/hooks/use-dashboard-route.ts#L34)），要改成保留原有内容，否则 B1 的返回标记也可能丢。
+
+<a id="r4"></a>
+
+### R4 首次导入时误报没有数据源（B3）
+
+![正在导入，却显示还没有读到数据源](./ui-interaction-review/r4-first-import.png)
+
+**问题**：第一次启动时，日志还在导入，页面就显示“还没有读到本机的数据源”，让人以为目录不对。[性能记录](./usage-api-performance-milestones.md)里首次导入约 10 到 12 秒，这段时间都是错误提示。
+
+**原因**：导入完成前，接口返回 `snapshotAvailable: false` 和空的来源列表。`noSources` 没有区分“还没扫描”和“扫描了但没找到”（[usage-dashboard.tsx:152](../src/components/dashboard/usage-dashboard.tsx#L152)），而且排在“还没有快照”之前判断（[usage-dashboard.tsx:188](../src/components/dashboard/usage-dashboard.tsx#L188)）。
+
+**修复**：
+
+1. 等首次导入完成再判断。一个来源都没有时，首次导入后 `snapshotAvailable` 也是 `true`，引导照常出现：
+
+   ```ts
+   const noSources = view !== null && view.snapshotAvailable && !view.sources.some((source) => source.sourceAvailable);
+   ```
+
+2. 导入期间显示“正在导入本机会话记录，首次可能要十几秒”。可以用 `state.lastSyncedAt === null && !state.syncError` 判断还在导入，失败时才显示现有的“重新同步”。
+
+<a id="r5"></a>
+
+### R5 断网点“立即同步”仍是英文报错（E3）
+
+![同步失败仍显示 Failed to fetch](./ui-interaction-review/r5-offline-sync.png)
+
+**问题**：本地服务断开后点“立即同步”，显示“Failed to fetch，请检查本地数据目录”。默认每分钟一次的自动同步走同一段代码，不操作也会出现。
+
+**原因**：E3 只改了查询用的 `queryError`。同步由 `UsageRefreshController` 负责，它直接显示原始报错（[usage-refresh-controller.ts:170](../src/lib/usage-refresh-controller.ts#L170)）。横幅里为“连不上本地服务”准备的说明（[data-notices.tsx:116](../src/components/dashboard/data-notices.tsx#L116)）因此从来不会出现。
+
+**修复**：把 `queryError` 移到两个控制器都能引用的文件，例如 `src/lib/usage-error.ts`，同步失败时也用它转换。横幅改用导出的常量判断，不再匹配中文开头。
+
+<a id="r6"></a>
+
+### R6 点底部的“取消”像没反应（B6）
+
+![点了底部的取消，确认条在屏幕外](./ui-interaction-review/r6-cancel-offscreen.png)
+
+**问题**：新建时点底部的“取消”，确认条出现在编辑区最上面，截图里两者相距约 1350px，看起来像没点中，等于重现了 B2 的问题。Kimi Code、DeepSeek Harness 和模型预设都一样。
+
+**原因**：顶部和底部的两个“取消”共用编辑区顶部的一条确认（[kcode/provider-workbench.tsx:465](../src/components/dashboard/kcode/provider-workbench.tsx#L465)、[dsh/provider-workbench.tsx:534](../src/components/dashboard/dsh/provider-workbench.tsx#L534)、[preset-editor.tsx:311](../src/components/dashboard/presets/preset-editor.tsx#L311)）。
+
+**修复**：改成原位确认，和同页的删除供应商一致。点哪个“取消”，就在那个按钮的位置换成“放弃已填内容？”加“放弃”“继续编辑”两个按钮。做成一个小组件，三个编辑器共用，再删掉顶部的确认条。
+
+<a id="r7"></a>
+
+### R7 校验失败时滚错模型，也看不到原因（B2）
+
+![出错的是第 5 个模型，却滚到第 1 个](./ui-interaction-review/r7-validation-wrong-model.png)
+
+**问题**：
+
+- DeepSeek Harness 里第 5 个模型没填 ID，点保存后页面跳到第 1 个模型，而它没有问题。
+- 原因写在底部保存栏里，页面滚走后就看不到了，截图里在屏幕下方约 2550px 处。Kimi Code 会滚到正确的模型，但页面较长时同样看不到原因。
+
+**原因**：
+
+- 出错的模型是从报错文字里找模型 ID 认出来的（[dsh/provider-workbench.tsx:293](../src/components/dashboard/dsh/provider-workbench.tsx#L293)）。“第 5 个模型缺少模型 ID”里没有 ID，就退回到第一个。ID 互相包含时也会认错，例如 `k3` 和 `k3-pro`。
+- 保存栏写了 `sticky bottom-0`（[dsh/provider-workbench.tsx:1266](../src/components/dashboard/dsh/provider-workbench.tsx#L1266)），但外层有 `overflow-hidden`（[dsh/provider-workbench.tsx:502](../src/components/dashboard/dsh/provider-workbench.tsx#L502)），实际不会固定在屏幕底部。另外两个编辑器相同。
+
+**修复**：
+
+1. 校验函数带上出错模型的序号，例如返回 `{ message, modelIndex }`，按序号滚动，不再从文字里猜。
+2. 出错的模型行里也显示原因。
+3. 三个编辑器外层的 `overflow-hidden` 改成 `overflow-clip`，保存栏就能固定在屏幕底部，原因始终可见。手机底部有标签栏，要用 `bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-0` 让开。
+
+<a id="r8"></a>
+
+### R8–R18 影响较小的问题
+
+- **R8 “已保存”提示不消失（A1）**：保存后 3 秒内离开页面，再回来时提示一直在。`<Activity>` 隐藏页面时会执行清理函数，取消了负责清除提示的计时器（[kcode-config-view.tsx:82](../src/components/dashboard/kcode-config-view.tsx#L82)，另外两个配置页相同）。清理时同时把 `notice` 置空。
+- **R9 草稿会覆盖外部改动（A1）**：带着草稿离开期间，如果 Kimi Code 自己给这个供应商新增了模型，回来保存会把它删掉，没有提示。草稿现在能长期保留，遇到这种情况的机会变大了。保存时带上开始编辑时的供应商内容，服务端发现和磁盘上的不一致就返回冲突，让用户选择重新载入还是仍然覆盖。DeepSeek Harness 也是整体替换模型列表，一起处理。
+- **R10 覆盖确认没提到会删 API Key（A6）**：模型自带 `api_key` 时，用预设覆盖会把它一起删掉。确认框没有列出，因为比较时忽略了 `has_api_key`（[harness-apply-panel.tsx:32](../src/components/dashboard/presets/harness-apply-panel.tsx#L32)）。`upsertKcodeModel` 没收到 `api_key` 时应沿用磁盘上的值（[kcode.ts:571](../src/lib/harness-config/kcode.ts#L571)），和保存供应商的做法一致。
+- **R11 手机日历页多出日期选择（A9）**：已应用自定义时间时，在日历页打开筛选面板会出现日期选择，但日历看的是全部历史。显示条件加上 `!calendar`（[global-filter-bar.tsx:315](../src/components/dashboard/global-filter-bar.tsx#L315)）。
+
+  <img src="./ui-interaction-review/r11-mobile-calendar-filter.png" alt="日历页的筛选面板里出现了日期选择" width="360">
+
+- **R12 横幅关掉又出现（B3）**：关闭状态只存在组件里（[data-notices.tsx:86](../src/components/dashboard/data-notices.tsx#L86)），去一趟余额、价格等工具页再回来又会显示。改为存进 localStorage，缺失的来源有变化时再提醒。
+- **R13 配置页的状态文字仍偏淡（D1）**：点名的四处已达标，但配置页还在用 `text-amber-600` 和 `text-emerald-600`，对比度只有 2.8 到 3.6。换成 `text-warning`、`text-success` 和对应的 `bg-*-surface`。英文键名去掉 `opacity-75`，现在约 3.2。涉及三个配置页以及 `kcode/`、`dsh/`、`presets/` 下的组件。
+
+  ![配置页里两处对比度不足的状态文字](./ui-interaction-review/r13-config-low-contrast.png)
+
+- **R14 打开链接仍闪一下“总览”（E4）**：标题和内容已换成骨架屏，但 `ready` 之前侧边栏和底部标签仍高亮“总览”，工具页也会先出现“立即同步”（[usage-dashboard.tsx:164](../src/components/dashboard/usage-dashboard.tsx#L164)）。手机顶栏还会闪出账号按钮，因为服务端按桌面宽度渲染（[usage-dashboard.tsx:55](../src/components/dashboard/usage-dashboard.tsx#L55)）。`ready` 之前不高亮导航、不显示同步按钮；账号和安装按钮的外层保留 `hidden sm:contents`。
+- **R15 档位没按回车就保存会丢（A8）**：在思考档位里输入后直接按 Ctrl+S，正在输入的内容不会保存（[preset-form.tsx:181](../src/components/dashboard/presets/preset-form.tsx#L181)）。保存前先让输入框失焦，等草稿更新后再提交。
+- **R16 切换精度会改掉结束时间（A10）**：默认结束分钟是 59，切到“小时”再切回“分钟”就变成 00。切到“小时”时把 `endMinute` 设为 59（[custom-range-picker.tsx:107](../src/components/dashboard/custom-range-picker.tsx#L107)）。
+- **R17 日历先显示“0 条请求”（B5）**：统计还没返回时，请求数按 0 显示（[usage-dashboard.tsx:185](../src/components/dashboard/usage-dashboard.tsx#L185)）。统计返回前不显示请求数。
+- **R18 “原始配置”的位置和 Tab 顺序（C3）**：方案只要求窄屏移到编辑区下面，实际宽度小于 1800px 时都移了。画面靠 `order` 调换，DOM 里它仍在前面，按 Tab 会先跳到下方的原始配置，再回到编辑区（[kcode-config-view.tsx:484](../src/components/dashboard/kcode-config-view.tsx#L484)、[dsh-config-view.tsx:457](../src/components/dashboard/dsh-config-view.tsx#L457)）。建议位置保持现状，直接对调两块的 DOM 顺序，去掉 `order-1` 和 `order-2`。
+
+### 需要补的测试
+
+现有 44 条 e2e 全部通过，但没有覆盖上面这些情况。修的时候一起补上：
+
+- **R1**：列表里至少放一个供应商，切换类型后分别换供应商、换页面、点“取消”。
+- **R2**：选“未配置”后先出现确认，确认前没有写入请求。
+- **R3**：在当日日志里改时间后离开；刷新或后退之后再离开。
+- **R4**：首次同步还没返回时，不出现引导。
+- **R5**：断网后点“立即同步”，不出现英文报错。
+- **R6、R7**：用 `toBeInViewport()` 检查确认和报错在屏幕内。`toBeVisible()` 不管元素是否在屏幕内，所以现有测试发现不了。
+- **R13**：按页面上的实际颜色计算对比度。现有测试只核对了颜色变量的值。
+
+### 顺手整理
+
+- `scrollToWorkbenchIfNeeded` 在三个配置页各有一份，提成公用的 hook。
+- `followNavLink` 的 `afterNavigate` 参数没有用到，可以删掉（[sidebar.tsx:86](../src/components/dashboard/sidebar.tsx#L86)）。
+- E2 已经补上 OpenCode 和 StepCode 的路径，`data-notices.tsx` 里重复的两行可以删掉（[data-notices.tsx:13](../src/components/dashboard/data-notices.tsx#L13)）。
+
+### 实施顺序
+
+| 批次 | 内容 | 说明 |
+| --- | --- | --- |
+| 第五批 | R1–R7 | 合并前修 |
+| 第六批 | R8–R18 | 多数只改几行；R9 要改接口，R13 影响观感，这两项单独提交 |
+
+R1、R6、R7 都要改 `dsh/provider-workbench.tsx`，R3、R4、R14、R17 都要改 `usage-dashboard.tsx`，按顺序改，不要并行。
