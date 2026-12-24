@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { DEFAULT_ROUTE, parseDashboardRoute, serializeDashboardRoute, type DashboardRoute } from "@/lib/dashboard-url";
+import { DEFAULT_ROUTE, normalizeDashboardRoute, parseDashboardRoute, serializeDashboardRoute, type DashboardRoute } from "@/lib/dashboard-url";
 
 export function useDashboardRoute() {
   const [route, setRoute] = useState<DashboardRoute>(DEFAULT_ROUTE);
@@ -21,14 +21,16 @@ export function useDashboardRoute() {
   }, []);
 
   const navigate = useCallback((next: DashboardRoute) => {
-    window.history.pushState(null, "", serializeDashboardRoute(next));
-    setRoute(next);
+    const normalized = normalizeDashboardRoute(next);
+    window.history.pushState(null, "", serializeDashboardRoute(normalized));
+    setRoute(normalized);
     window.scrollTo(0, 0);
   }, []);
 
   const update = useCallback((next: DashboardRoute) => {
-    window.history.replaceState(null, "", serializeDashboardRoute(next));
-    setRoute(next);
+    const normalized = normalizeDashboardRoute(next);
+    window.history.replaceState(null, "", serializeDashboardRoute(normalized));
+    setRoute(normalized);
   }, []);
 
   return { route, ready, navigate, update };

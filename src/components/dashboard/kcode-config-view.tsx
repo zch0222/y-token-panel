@@ -40,9 +40,10 @@ type SelectionTarget =
 interface KcodeConfigViewProps {
   /** 跳到「模型预设」页；预设库为空或读取失败时，页面上的入口靠它导航。 */
   onOpenPresets?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function KcodeConfigView({ onOpenPresets }: KcodeConfigViewProps = {}) {
+export function KcodeConfigView({ onOpenPresets, onDirtyChange }: KcodeConfigViewProps = {}) {
   const [view, setView] = useState<KcodeView | null>(null);
   const [presets, setPresets] = useState<ModelPreset[]>([]);
   const [presetsError, setPresetsError] = useState<string | null>(null);
@@ -63,6 +64,8 @@ export function KcodeConfigView({ onOpenPresets }: KcodeConfigViewProps = {}) {
   const [rawRevision, setRawRevision] = useState(0);
 
   const noticeTimerRef = useRef<number | null>(null);
+  const hasMountedRef = useRef(false);
+  const hasDraftRef = useRef(false);
 
   const showNotice = useCallback((message?: string) => {
     if (!message) return;
@@ -136,8 +139,15 @@ export function KcodeConfigView({ onOpenPresets }: KcodeConfigViewProps = {}) {
   }, []);
 
   useEffect(() => {
+    hasDraftRef.current = workbenchDirty;
+    onDirtyChange?.(workbenchDirty);
+  }, [workbenchDirty, onDirtyChange]);
+
+  useEffect(() => {
+    const hasDraft = hasMountedRef.current && hasDraftRef.current;
+    hasMountedRef.current = true;
     const timer = window.setTimeout(() => {
-      void refresh();
+      void refresh({ bumpRevision: !hasDraft });
       void loadPresets();
     }, 0);
     return () => window.clearTimeout(timer);

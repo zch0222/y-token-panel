@@ -37,7 +37,7 @@ import {
 
 type SelectionTarget = { kind: "provider"; id: string } | { kind: "create" };
 
-export function DshConfigView() {
+export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const [view, setView] = useState<DshView | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -54,6 +54,8 @@ export function DshConfigView() {
   const [rawRevision, setRawRevision] = useState(0);
 
   const noticeTimerRef = useRef<number | null>(null);
+  const hasMountedRef = useRef(false);
+  const hasDraftRef = useRef(false);
 
   const showNotice = useCallback((message?: string) => {
     if (!message) return;
@@ -102,7 +104,14 @@ export function DshConfigView() {
   );
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void refresh(), 0);
+    hasDraftRef.current = workbenchDirty;
+    onDirtyChange?.(workbenchDirty);
+  }, [workbenchDirty, onDirtyChange]);
+
+  useEffect(() => {
+    const hasDraft = hasMountedRef.current && hasDraftRef.current;
+    hasMountedRef.current = true;
+    const timer = window.setTimeout(() => void refresh({ bumpRevision: !hasDraft }), 0);
     return () => window.clearTimeout(timer);
   }, [refresh]);
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { Activity, useCallback, useEffect, useMemo, useState } from "react";
 import { Database, Moon, RefreshCw, Settings2, Sun } from "lucide-react";
 import { BalanceView } from "@/components/dashboard/balance-view";
 import { CloudAccountButton } from "@/components/dashboard/cloud-account";
@@ -51,6 +51,21 @@ export function UsageDashboard() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [configDirty, setConfigDirty] = useState({ presets: false, kcode: false, dsh: false });
+  const handlePresetsDirty = useCallback((dirty: boolean) => setConfigDirty((prev) => prev.presets === dirty ? prev : { ...prev, presets: dirty }), []);
+  const handleKcodeDirty = useCallback((dirty: boolean) => setConfigDirty((prev) => prev.kcode === dirty ? prev : { ...prev, kcode: dirty }), []);
+  const handleDshDirty = useCallback((dirty: boolean) => setConfigDirty((prev) => prev.dsh === dirty ? prev : { ...prev, dsh: dirty }), []);
+
+  const hasConfigDraft = configDirty.presets || configDirty.kcode || configDirty.dsh;
+  useEffect(() => {
+    if (!hasConfigDraft) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [hasConfigDraft]);
   const setRoutePage = useCallback((page: number) => update({ ...route, logs: { ...route.logs, page } }), [route, update]);
   const usage = useUsageData(route, autoRefresh, setRoutePage, ready);
   const { state, search, setSearch, searchPending, sessionSearch, setSessionSearch, sessionSearchPending, exporting } = usage;
@@ -62,7 +77,7 @@ export function UsageDashboard() {
     if (replace) update(next); else navigate(next);
   }, [route, update, navigate]);
   const setFilters = (filters: UsageQueryFilters) => setRoute({ filters, logs: { ...route.logs, page: 0 } });
-  const changeView = (nextView: DashboardView) => navigate({ ...route, view: nextView });
+  const changeView = (nextView: DashboardView) => navigate({ ...route, view: nextView, session: null });
   const drilldown = (dimension: "model" | "provider" | "harness" | "project", key: string) => navigate({
     ...route,
     view: "logs",
@@ -79,8 +94,12 @@ export function UsageDashboard() {
   const emptySnapshot = <div className="panel flex min-h-64 flex-col items-center justify-center px-6 text-center"><Database className="mb-3 size-7 text-muted-foreground/50" /><div className="text-sm font-medium">尚无可显示的用量快照</div><p className="mt-2 max-w-md text-xs leading-5 text-muted-foreground">首次导入尚未完成或导入失败；空数据库不会按 0 条真实记录展示。</p><Button type="button" variant="outline" size="sm" className="mt-4" onClick={usage.refresh}>重新同步</Button></div>;
   const logFilters: LogFilters = { status: route.logs.status, search: search || undefined };
   const changeLogFilters = (next: LogFilters) => {
-    if (next.status !== route.logs.status) setRoute({ logs: { ...route.logs, status: next.status, page: 0 } });
-    setSearch(next.search ?? "");
+    const nextSearch = next.search ?? "";
+    const searchChanged = nextSearch !== search;
+    if (next.status !== route.logs.status || (searchChanged && route.logs.page !== 0)) {
+      setRoute({ logs: { ...route.logs, status: next.status, page: 0 } });
+    }
+    if (searchChanged) setSearch(nextSearch);
   };
   const changeSort = (sort: RecordSortKey, order: SortOrder) => navigate({ ...route, logs: { ...route.logs, sort, order, page: 0 } });
   const changeSessionSearch = (value: string) => {
@@ -107,11 +126,20 @@ export function UsageDashboard() {
         </header>
         <TabletNavigation view={route.view} onViewChange={changeView} onOpenNavigation={() => setMobileNavigationOpen(true)} />
         <div className="mx-auto w-full max-w-[1600px] px-4 py-5 sm:px-6 sm:py-6">
-          {route.view === "balance" ? <BalanceView /> : route.view === "pricing" ? <PricingView /> : route.view === "presets" ? <ModelPresetsView /> : route.view === "kcode" ? <KcodeConfigView onOpenPresets={() => changeView("presets")} /> : route.view === "dsh" ? <DshConfigView /> : (
+          <Activity mode={route.view === "presets" ? "visible" : "hidden"}>
+            <ModelPresetsView onDirtyChange={handlePresetsDirty} />
+          </Activity>
+          <Activity mode={route.view === "kcode" ? "visible" : "hidden"}>
+            <KcodeConfigView onOpenPresets={() => changeView("presets")} onDirtyChange={handleKcodeDirty} />
+          </Activity>
+          <Activity mode={route.view === "dsh" ? "visible" : "hidden"}>
+            <DshConfigView onDirtyChange={handleDshDirty} />
+          </Activity>
+          {route.view === "balance" ? <BalanceView /> : route.view === "pricing" ? <PricingView onPricingChanged={usage.controller.reload} /> : route.view === "presets" || route.view === "kcode" || route.view === "dsh" ? null : (
             <>
               {dataViews.has(route.view) && !route.session && <GlobalFilterBar filters={route.filters} facets={view?.facets ?? { harnesses: [], projects: [], providers: [], models: [] }} sources={view?.sources ?? []} filteredCount={view?.summary.requests ?? 0} loading={!view} updating={updating} calendar={route.view === "tokens" && route.tokensTab === "calendar"} showCount={route.view !== "logs"} showHarnessSelect onChange={setFilters} onReset={() => setFilters({ ...route.filters, range: "today", start: undefined, end: undefined, harness: "all", project: "all", provider: "all", model: "all", billing: "all" })} />}
               <div className="mb-4 flex items-center justify-between gap-3 text-[11px] text-muted-foreground"><span>{state.lastSyncedAt ? `上次同步 ${formatTime(state.lastSyncedAt)}` : "正在连接本地数据"}</span>{updating && <span className="inline-flex items-center gap-1.5"><RefreshCw className="size-3 animate-spin" />更新中</span>}</div>
-              <DataNotices view={view} routeView={route.view} tokensTab={route.tokensTab} sessionOpen={route.session !== null} activeSources={activeSources} dataReady={dataReady} syncError={state.syncError} viewError={state.view.error} recordsError={state.records.error} statsError={state.stats.error} sessionsError={state.sessions.error} onRetry={usage.refresh} onOpenSettings={() => setSettingsOpen(true)} onOpenPricing={() => changeView("pricing")} />
+              <DataNotices view={view} routeView={route.view} tokensTab={route.tokensTab} sessionOpen={route.session !== null} activeSources={activeSources} dataReady={dataReady} syncError={state.syncError} viewError={state.view.error} recordsError={state.records.error} statsError={state.stats.error} sessionsError={state.sessions.error} onRetry={usage.refresh} onOpenSettings={() => setSettingsOpen(true)} onOpenPricing={() => changeView("models")} />
               {state.view.loading && !view ? loadingPanel : !dataReady ? emptySnapshot : route.view === "overview" ? (
                 <OverviewPage view={view} filters={route.filters} onFiltersChange={setFilters} performanceGranularity={route.performanceGranularity} onPerformanceGranularityChange={(performanceGranularity: PerformanceGranularity) => setRoute({ performanceGranularity }, false)} onLogs={drilldown} onViewTokens={(tab) => navigate({ ...route, view: "tokens", tokensTab: tab })} onViewModels={() => changeView("models")} />
               ) : route.view === "performance" ? (

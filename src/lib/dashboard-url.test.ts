@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ROUTE,
+  normalizeDashboardRoute,
   parseDashboardRoute,
   serializeDashboardRoute,
   type DashboardRoute,
@@ -170,5 +171,15 @@ describe("parseDashboardRoute 会话路由", () => {
     expect(logs.session).toBeNull();
     expect(logs.logs.sort).toBe("totalTokens");
     expect(logs.sessions).toEqual(route().sessions);
+  });
+});
+
+describe("normalizeDashboardRoute", () => {
+  it("会话详情只属于会话页，切到其他页面时清掉 session", () => {
+    const detail = parseDashboardRoute("view=sessions&sessionHarness=claude&session=s1");
+    expect(detail.session).toEqual({ harness: "claude", id: "s1" });
+    expect(normalizeDashboardRoute(detail).session).toEqual({ harness: "claude", id: "s1" });
+    const onOverview = normalizeDashboardRoute({ ...detail, view: "overview" });
+    expect(onOverview.session).toBeNull();
   });
 });

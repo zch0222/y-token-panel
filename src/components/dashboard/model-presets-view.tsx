@@ -52,7 +52,7 @@ type SelectionTarget =
   | { kind: "preset"; id: string }
   | { kind: "create" };
 
-export function ModelPresetsView() {
+export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const [library, setLibrary] = useState<PresetLibrary | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -73,6 +73,8 @@ export function ModelPresetsView() {
   const [matchTest, setMatchTest] = useState("");
 
   const noticeTimerRef = useRef<number | null>(null);
+  const hasMountedRef = useRef(false);
+  const hasDraftRef = useRef(false);
 
   const showNotice = useCallback((message: string) => {
     setNotice(message);
@@ -121,7 +123,14 @@ export function ModelPresetsView() {
   );
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void refresh(), 0);
+    hasDraftRef.current = editorDirty;
+    onDirtyChange?.(editorDirty);
+  }, [editorDirty, onDirtyChange]);
+
+  useEffect(() => {
+    const hasDraft = hasMountedRef.current && hasDraftRef.current;
+    hasMountedRef.current = true;
+    const timer = window.setTimeout(() => void refresh({ bumpRevision: !hasDraft }), 0);
     return () => window.clearTimeout(timer);
   }, [refresh]);
 

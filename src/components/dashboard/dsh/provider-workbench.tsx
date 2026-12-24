@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type SetStateAction,
@@ -119,6 +120,14 @@ export function DshProviderWorkbench({
   const creating = existing === null;
   const isActive = existing !== null && view.currentProvider === existing.id;
   const [createKind, setCreateKind] = useState<CreateKind>("custom");
+  const createDraftsRef = useRef<
+    Partial<
+      Record<
+        CreateKind,
+        { draft: ProviderDraft; models: ModelDraft[]; expandedUids: Set<string> }
+      >
+    >
+  >({});
 
   const takenProviderIds = useMemo(
     () => new Set(view.providers.map((provider) => provider.id)),
@@ -194,11 +203,19 @@ export function DshProviderWorkbench({
 
   const switchCreateKind = (kind: CreateKind) => {
     if (kind === createKind) return;
+    createDraftsRef.current[createKind] = { draft, models, expandedUids };
     setCreateKind(kind);
     setError(null);
     setModelSearch("");
     setConfirmingDelete(false);
     setShowApiKey(false);
+    const saved = createDraftsRef.current[kind];
+    if (saved) {
+      setDraft(saved.draft);
+      setModels(saved.models);
+      setExpandedUids(saved.expandedUids);
+      return;
+    }
     if (kind === "catalog") {
       const firstAvailable = availableCatalogIds[0] ?? "";
       setDraft({
@@ -300,6 +317,7 @@ export function DshProviderWorkbench({
     existing,
     models,
     onSaved,
+    setExpandedUids,
     takenProviderIds,
   ]);
 

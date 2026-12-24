@@ -239,6 +239,11 @@ export function parseDashboardRoute(search: string): DashboardRoute {
   return route;
 }
 
+/** 会话详情只属于会话页，切到其他页面时一并清掉。 */
+export function normalizeDashboardRoute(route: DashboardRoute): DashboardRoute {
+  return route.session !== null && route.view !== "sessions" ? { ...route, session: null } : route;
+}
+
 export function serializeDashboardRoute(route: DashboardRoute): string {
   const params = new URLSearchParams({ view: route.view });
   const defaults = DEFAULT_ROUTE.filters;
