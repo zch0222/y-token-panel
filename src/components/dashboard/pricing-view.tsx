@@ -53,12 +53,13 @@ function priceText(value: string): string {
   return Number.isFinite(number) ? `$${number}` : value;
 }
 
-export function PricingView() {
+export function PricingView({ onPricingChanged }: { onPricingChanged?: () => void } = {}) {
   const [data, setData] = useState<PricingResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [editorError, setEditorError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -125,6 +126,7 @@ export function PricingView() {
         ? "已跳过：自动同步关闭或距上次同步不足 6 小时"
         : `已同步 ${payload.imported} 个模型价格，${payload.changed} 条发生变化`);
       await load();
+      onPricingChanged?.();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -132,10 +134,16 @@ export function PricingView() {
     }
   };
 
+  const openEditor = (state: EditorState) => {
+    setEditorError(null);
+    setEditor(state);
+  };
+
   const saveEditor = async () => {
     if (!editor) return;
     setSaving(true);
     setError(null);
+    setEditorError(null);
     try {
       const response = await fetch("/api/pricing", {
         method: "POST",
@@ -148,9 +156,12 @@ export function PricingView() {
         await fetch(`/api/pricing?modelId=${encodeURIComponent(editor.originalId)}`, { method: "DELETE" });
       }
       setEditor(null);
+      setEditorError(null);
+      setNotice("已保存。未定价的历史请求已按新价补算，之前算出成本的请求不变。");
       await load();
+      onPricingChanged?.();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setEditorError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setSaving(false);
     }
@@ -165,6 +176,7 @@ export function PricingView() {
       return;
     }
     await load();
+    onPricingChanged?.();
   };
 
   const inputClass = "h-9 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary";
@@ -185,7 +197,7 @@ export function PricingView() {
           placeholder="搜索模型 ID / 名称"
           className={cn(inputClass, "max-w-[260px]")}
         />
-        <Button type="button" variant="outline" size="sm" onClick={() => setEditor(emptyEditor)}>
+        <Button type="button" variant="outline" size="sm" onClick={() => openEditor(emptyEditor)}>
           <Plus /> 新增价格
         </Button>
         <Button type="button" size="sm" disabled={syncing} onClick={() => void syncNow(true)}>
@@ -253,7 +265,7 @@ export function PricingView() {
               <TableCell className="text-right tabular-nums">{priceText(row.cacheReadCostPerMillion)}</TableCell>
               <TableCell className="text-right tabular-nums">{priceText(row.cacheCreationCostPerMillion)}</TableCell>
               <TableCell className="pr-5 text-right">
-                <Button type="button" variant="ghost" size="icon-sm" aria-label="编辑" onClick={() => setEditor({ originalId: row.modelId, ...row })}>
+                <Button type="button" variant="ghost" size="icon-sm" aria-label="编辑" onClick={() => openEditor({ originalId: row.modelId, ...row })}>
                   <Pencil />
                 </Button>
                 <Button type="button" variant="ghost" size="icon-sm" aria-label="删除" onClick={() => void remove(row.modelId)}>
@@ -269,7 +281,7 @@ export function PricingView() {
           仅显示前 300 / {formatCompact(filtered.length)} 条，请用搜索缩小范围。
         </div>
       )}
-      <Dialog open={editor !== null} onOpenChange={(open) => !open && setEditor(null)}>
+      <Dialog open={editor !== null} onOpenChange={(open) => { if (!open) { setEditor(null); setEditorError(null); } }}>
         <DialogContent className="sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle>{editor?.originalId ? "编辑模型价格" : "新增模型价格"}</DialogTitle>
@@ -277,6 +289,7 @@ export function PricingView() {
           </DialogHeader>
           {editor && (
             <div className="grid grid-cols-2 gap-3">
+              {editor.originalId && <p className="col-span-2 text-xs text-muted-foreground">修改已有价格不会重算此前已算出成本的请求。</p>}
               <label className="col-span-2 text-xs text-muted-foreground">模型 ID
                 <input className={cn(inputClass, "mt-1 font-mono")} value={editor.modelId} onChange={(e) => setEditor({ ...editor, modelId: e.target.value })} />
               </label>
@@ -290,11 +303,16 @@ export function PricingView() {
                 ["cacheCreationCostPerMillion", "缓存写入价格"],
               ] as const).map(([key, label]) => (
                 <label key={key} className="text-xs text-muted-foreground">{label}
-                  <input className={cn(inputClass, "mt-1")} value={editor[key]} onChange={(e) => setEditor({ ...editor, [key]: e.target.value })} />
+                  <input inputMode="decimal" className={cn(inputClass, "mt-1")} value={editor[key]} onChange={(e) => setEditor({ ...editor, [key]: e.target.value })} />
                 </label>
               ))}
+              {editorError && (
+                <div role="alert" className="col-span-2 flex items-start gap-2 rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                  <CircleAlert className="mt-0.5 size-3.5 shrink-0" /> <span>{editorError}</span>
+                </div>
+              )}
               <div className="col-span-2 flex justify-end gap-2 pt-2">
-                <Button type="button" variant="ghost" onClick={() => setEditor(null)}>取消</Button>
+                <Button type="button" variant="ghost" onClick={() => { setEditor(null); setEditorError(null); }}>取消</Button>
                 <Button type="button" disabled={saving} onClick={() => void saveEditor()}>{saving ? "保存中…" : "保存"}</Button>
               </div>
             </div>

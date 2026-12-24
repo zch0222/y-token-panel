@@ -48,7 +48,7 @@ export function DataNotices({
       {statsError && routeView === "tokens" && tokensTab === "calendar" && <ErrorNotice message={statsError} suffix="日历可能不是最新数据" onRetry={onRetry} />}
       {sessionsError && routeView === "sessions" && !sessionOpen && <ErrorNotice message={sessionsError} suffix="会话数据可能不是最新数据" onRetry={onRetry} />}
       {dataReady && activeSources.some((source) => !source.sourceAvailable) && <div className="mb-4 rounded-lg border border-warning/25 bg-warning-surface px-4 py-3 text-xs text-warning">未找到 {activeSources.filter((source) => !source.sourceAvailable).map((source) => source.harness).join("、")} 的数据目录；其他来源不受影响。<button type="button" className="ml-2 underline" onClick={onOpenSettings}>检查数据源</button></div>}
-      {dataReady && view && view.summary.unpricedRequests > 0 && (routeView === "overview" || routeView === "models") && <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-warning/25 bg-warning-surface px-4 py-3 text-xs text-warning"><span>{view.summary.unpricedRequests} 条请求未定价，费用为已定价部分下限。</span><button type="button" className="shrink-0 underline" onClick={onOpenPricing}>打开价格目录</button></div>}
+      {dataReady && view && view.summary.unpricedRequests > 0 && (routeView === "overview" || routeView === "models") && <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-warning/25 bg-warning-surface px-4 py-3 text-xs text-warning"><span>{view.summary.unpricedRequests} 条请求未定价，费用为已定价部分下限。</span><button type="button" className="shrink-0 underline" onClick={onOpenPricing}>去绑定价格</button></div>}
     </>
   );
 }
