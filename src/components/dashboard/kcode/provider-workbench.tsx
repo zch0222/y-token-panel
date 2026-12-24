@@ -479,21 +479,21 @@ export function ProviderWorkbench({
             {creating ? "新建供应商" : existing.id}
           </h2>
           {!creating && (
-            <Badge variant="secondary" className="font-mono text-[10px]">
+            <Badge variant="secondary" className="font-mono text-[11px]">
               {draft.type}
             </Badge>
           )}
           {locked && (
             <Badge
               variant="outline"
-              className="gap-1 border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-600 dark:text-emerald-400"
+              className="gap-1 border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-600 dark:text-emerald-400"
             >
               <ShieldCheck className="size-3" />
               官方登录
             </Badge>
           )}
           {isActive && (
-            <Badge className="gap-1 text-[10px]">
+            <Badge className="gap-1 text-xs">
               <Check className="size-3" />
               使用中
             </Badge>
@@ -501,7 +501,7 @@ export function ProviderWorkbench({
           {isDirty && !creating && (
             <Badge
               variant="outline"
-              className="border-amber-500/45 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
+              className="border-amber-500/45 bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
             >
               未保存
             </Badge>
@@ -535,7 +535,7 @@ export function ProviderWorkbench({
           {!creating && !locked && (
             confirmingDelete ? (
               <div className="inline-flex items-center gap-1 rounded-lg border border-destructive/40 bg-destructive/10 px-2 py-0.5">
-                <span className="text-[11px] font-medium text-destructive">
+                <span className="text-xs font-medium text-destructive">
                   移除及其 {Object.keys(existing.models).length} 个模型？
                 </span>
                 <Button
@@ -600,7 +600,7 @@ export function ProviderWorkbench({
               连接配置
             </h3>
             {!locked && (
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 未展示的高级字段（env、custom_headers 等）保存时原样保留
               </span>
             )}
@@ -632,9 +632,9 @@ export function ProviderWorkbench({
               <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
                 {creating && (
                   <div>
-                    <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                    <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                       <span>供应商键 *</span>
-                      <span className="font-mono text-[10px] font-normal opacity-75">
+                      <span className="font-mono text-[11px] font-normal opacity-75">
                         providers.&lt;id&gt;
                       </span>
                     </label>
@@ -658,9 +658,9 @@ export function ProviderWorkbench({
                 )}
 
                 <div>
-                  <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                  <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                     <span>协议类型 *</span>
-                    <span className="font-mono text-[10px] font-normal opacity-75">
+                    <span className="font-mono text-[11px] font-normal opacity-75">
                       type
                     </span>
                   </label>
@@ -684,7 +684,7 @@ export function ProviderWorkbench({
                       {PROVIDER_TYPES.map((item) => (
                         <SelectItem key={item.value} value={item.value}>
                           <span className="font-mono text-xs">{item.value}</span>
-                          <span className="text-[11px] text-muted-foreground">
+                          <span className="text-xs text-muted-foreground">
                             {item.hint}
                           </span>
                         </SelectItem>
@@ -694,9 +694,9 @@ export function ProviderWorkbench({
                 </div>
 
                 <div>
-                  <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                  <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                     <span>显示名称</span>
-                    <span className="font-mono text-[10px] font-normal opacity-75">
+                    <span className="font-mono text-[11px] font-normal opacity-75">
                       display_name
                     </span>
                   </label>
@@ -714,9 +714,9 @@ export function ProviderWorkbench({
                 </div>
 
                 <div className={creating ? "sm:col-span-2 xl:col-span-3" : ""}>
-                  <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                  <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                     <span>接口地址</span>
-                    <span className="font-mono text-[10px] font-normal opacity-75">
+                    <span className="font-mono text-[11px] font-normal opacity-75">
                       base_url
                     </span>
                   </label>
@@ -738,7 +738,7 @@ export function ProviderWorkbench({
               <div className="border-t border-border/60 pt-3.5">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">
+                    <span className="text-xs font-medium text-muted-foreground">
                       鉴权凭证
                     </span>
                     <div className="inline-flex h-7 items-center rounded-lg border border-border bg-card p-0.5">
@@ -769,7 +769,7 @@ export function ProviderWorkbench({
                               }))
                             }
                             className={cn(
-                              "inline-flex h-full items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition-colors",
+                              "inline-flex h-full items-center gap-1 rounded-md px-2.5 text-xs font-medium transition-colors",
                               active
                                 ? "bg-primary text-primary-foreground shadow-xs"
                                 : "text-muted-foreground hover:text-foreground",
@@ -785,7 +785,7 @@ export function ProviderWorkbench({
                   {!creating &&
                     draft.credentialMode === "api_key" &&
                     existing?.provider.has_api_key === true && (
-                      <span className="font-mono text-[11px] text-muted-foreground">
+                      <span className="text-xs text-muted-foreground">
                         当前已保存：{existing.provider.api_key_masked}
                       </span>
                     )}
@@ -853,10 +853,10 @@ export function ProviderWorkbench({
               <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                 模型列表
               </h3>
-              <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
+              <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[11px]">
                 {models.length}
               </Badge>
-              <span className="hidden text-[11px] text-muted-foreground sm:inline">
+              <span className="hidden text-xs text-muted-foreground sm:inline">
                 点击任意行直接展开编辑
               </span>
             </div>

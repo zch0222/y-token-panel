@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Database, Moon, RefreshCw, Settings2, Sun } from "lucide-react";
 import { BalanceView } from "@/components/dashboard/balance-view";
 import { CloudAccountButton } from "@/components/dashboard/cloud-account";
@@ -46,9 +46,20 @@ const viewTitles: Record<DashboardView, { title: string; subtitle: string }> = {
 
 const dataViews = new Set<DashboardView>(["overview", "performance", "tokens", "models", "sessions", "logs"]);
 
+function subscribeToSmUp(onStoreChange: () => void) {
+  const media = window.matchMedia("(min-width: 640px)");
+  media.addEventListener("change", onStoreChange);
+  return () => media.removeEventListener("change", onStoreChange);
+}
+
+function useSmUp() {
+  return useSyncExternalStore(subscribeToSmUp, () => window.matchMedia("(min-width: 640px)").matches, () => true);
+}
+
 export function UsageDashboard() {
   const { route, ready, navigate, update } = useDashboardRoute();
   const { theme, setTheme, collapsed, setCollapsed, autoRefresh, setAutoRefresh } = useDisplayPreferences();
+  const isSmUp = useSmUp();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -148,16 +159,18 @@ export function UsageDashboard() {
       <Sidebar route={route} view={route.view} onViewChange={changeView} collapsed={collapsed} onCollapsedChange={setCollapsed} availableSources={availableSources} sourceCount={activeSources.length} connected={availableSources > 0 && !state.syncError} lastSyncedAt={state.lastSyncedAt} />
       <main className="min-w-0 flex-1 pb-20 md:pb-0">
         <header className="flex min-h-14 items-center justify-between gap-3 border-b border-border/70 px-4 py-2.5 sm:h-16 sm:px-6">
-          <div className="min-w-0"><h1 className="truncate text-lg font-semibold leading-8 tracking-tight sm:text-2xl">{pageTitle.title}</h1><p className="hidden truncate text-[11px] text-muted-foreground md:block">{pageTitle.subtitle}</p></div>
+          <div className="min-w-0">{!ready ? <Skeleton className="h-7 w-32 sm:h-8 sm:w-48" /> : <><h1 className="truncate text-lg font-semibold leading-8 tracking-tight sm:text-2xl">{pageTitle.title}</h1><p className="hidden truncate text-[11px] text-muted-foreground md:block">{pageTitle.subtitle}</p></>}</div>
           <div className="flex shrink-0 items-center gap-1.5">
             {dataViews.has(route.view) && <Button type="button" size="sm" aria-label="同步数据" disabled={state.syncing} onClick={usage.refresh} className="h-9 px-3 text-xs"><RefreshCw className={cn((state.refreshing || state.syncing) && "animate-spin")} /><span className="hidden sm:inline">{state.syncing ? "正在同步" : state.refreshing ? "后台刷新中" : "立即同步"}</span></Button>}
             <Button type="button" variant="ghost" size="icon-sm" aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")} className="text-muted-foreground">{theme === "dark" ? <Sun /> : <Moon />}</Button>
-            <div className="hidden sm:contents"><CloudAccountButton /><InstallAppButton /></div>
+            {isSmUp && <CloudAccountButton />}
+            {isSmUp && <InstallAppButton />}
             <Button type="button" variant="ghost" size="icon-sm" aria-label="用量设置" onClick={() => setSettingsOpen(true)} className="text-muted-foreground"><Settings2 /></Button>
           </div>
         </header>
         <TabletNavigation route={route} view={route.view} onViewChange={changeView} onOpenNavigation={() => setMobileNavigationOpen(true)} />
         <div className="mx-auto w-full max-w-[1600px] px-4 py-5 sm:px-6 sm:py-6">
+          {!ready ? <div className="space-y-4">{loadingPanel}<Skeleton className="h-72 rounded-xl" /></div> : <>
           <Activity mode={route.view === "presets" ? "visible" : "hidden"}>
             <ModelPresetsView onDirtyChange={handlePresetsDirty} />
           </Activity>
@@ -190,10 +203,11 @@ export function UsageDashboard() {
               <footer className="mt-5 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1.5"><Database className="size-3" />数据仅在本机读取，不会上传会话内容</span><span>{view ? `已扫描 ${activeSources.reduce((sum, source) => sum + source.scannedFiles, 0)} 个会话文件${activeSources.some((source) => source.skippedFiles > 0) ? ` · ${activeSources.reduce((sum, source) => sum + source.skippedFiles, 0)} 个读取失败` : ""}` : "正在连接本地数据"}{state.lastSyncedAt && ` · 上次同步 ${formatTime(state.lastSyncedAt)}`}</span></footer>
             </>
           )}
+          </>}
         </div>
       </main>
       <MobileTabBar route={route} view={route.view} onViewChange={changeView} onOpenNavigation={() => setMobileNavigationOpen(true)} />
-      <MobileNavigation route={route} view={route.view} onViewChange={changeView} open={mobileNavigationOpen} onOpenChange={setMobileNavigationOpen} />
+      <MobileNavigation route={route} view={route.view} onViewChange={changeView} open={mobileNavigationOpen} onOpenChange={setMobileNavigationOpen} accountEntries={!isSmUp ? <><CloudAccountButton menu /><InstallAppButton menu /></> : undefined} />
       {toast && <div role="status" className="fixed bottom-20 left-1/2 z-[70] -translate-x-1/2 rounded-lg bg-foreground px-4 py-2.5 text-xs text-background shadow-xl md:bottom-6">{toast}</div>}
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} autoRefresh={autoRefresh} onAutoRefreshChange={setAutoRefresh} sources={view?.sources ?? []} />
     </div>

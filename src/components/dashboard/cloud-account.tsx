@@ -121,7 +121,7 @@ function toneDot(tone: Tone): string {
   return "bg-zinc-500";
 }
 
-export function CloudAccountButton() {
+export function CloudAccountButton({ menu = false }: { menu?: boolean } = {}) {
   const [status, setStatus] = useState<CloudSyncStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -243,11 +243,11 @@ export function CloudAccountButton() {
         }}
         title={description.detail}
         aria-label={buttonLabel}
-        className="h-8 max-w-[46px] bg-card px-2.5 text-xs text-muted-foreground hover:text-foreground sm:max-w-[220px]"
+        className={menu ? "h-10 w-full justify-start bg-card px-3 text-xs text-muted-foreground hover:text-foreground" : "h-8 max-w-[46px] bg-card px-2.5 text-xs text-muted-foreground hover:text-foreground sm:max-w-[220px]"}
       >
         <span className={cn("size-1.5 shrink-0 rounded-full", toneDot(description.tone))} />
-        <Cloud className="hidden sm:block" />
-        <span className="hidden truncate sm:inline">{buttonLabel}</span>
+        <Cloud className={menu ? "block" : "hidden sm:block"} />
+        <span className={menu ? "truncate" : "hidden truncate sm:inline"}>{buttonLabel}</span>
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
@@ -333,7 +333,7 @@ export function CloudAccountButton() {
               )}
 
               {status.lastError && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                <div className="rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs text-warning">
                   <div className="flex items-center gap-1.5 font-medium">
                     <TriangleAlert className="size-3.5" />
                     最近错误
@@ -347,7 +347,7 @@ export function CloudAccountButton() {
                 凭据保存在仅当前用户可读的本地文件（未使用系统钥匙串），不会进入用量快照、日志或导出。
               </div>
 
-              {error && <div className="text-[11px] text-rose-400">{error}</div>}
+              {error && <div className="text-xs text-danger">{error}</div>}
 
               {!status.enabled ? (
                 <div className="text-[11px] text-muted-foreground">

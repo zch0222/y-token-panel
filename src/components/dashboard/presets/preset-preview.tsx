@@ -18,7 +18,7 @@ export function PresetPreview({ preset }: { preset: ModelPresetInput }) {
             key={adapter.harness}
             className="overflow-hidden rounded-xl border border-border/75 bg-background/35"
           >
-            <div className="flex items-center gap-2 border-b border-border/60 px-3.5 py-2 text-[11px]">
+            <div className="flex items-center gap-2 border-b border-border/60 px-3.5 py-2 text-xs">
               <FileCode2 className="size-3.5 shrink-0 text-primary/80" />
               <span className="shrink-0 font-medium text-foreground">
                 {adapter.label}
@@ -33,7 +33,7 @@ export function PresetPreview({ preset }: { preset: ModelPresetInput }) {
           </div>
         );
       })}
-      <p className="text-[11px] leading-5 text-muted-foreground">
+      <p className="text-xs leading-5 text-muted-foreground">
         预览即所得：写入 harness 时用的是同一段翻译代码。别名与供应商只是占位，
         实际值在写入时指定。
       </p>

@@ -16,6 +16,8 @@ export const HARNESS_SOURCE_HINTS: Record<string, { source: string; envHint: str
   dsh: { source: "~/.dsh/sessions", envHint: "DSH_HOME" },
   pidesktop: { source: "~/.pi-desktop/sessions", envHint: "PI_DESKTOP_DATA_DIR" },
   devin: { source: "Windows: %APPDATA%/devin/cli/sessions.db；macOS/Linux: ~/.local/share/devin/cli/sessions.db", envHint: "DEVIN_DATA_DIR 或 DEVIN_SESSIONS_DIR" },
+  opencode: { source: "~/.local/share/opencode/opencode.db", envHint: "OPENCODE_DB 或 OPENCODE_DATA_DIR" },
+  stepcode: { source: "~/.stepcode/agent/sessions", envHint: "STEP_CODING_AGENT_DIR 或 STEP_CODING_AGENT_SESSION_DIR" },
 };
 
 export function SettingsDialog({

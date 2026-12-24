@@ -107,6 +107,7 @@ function sameFilters(a: UsageQueryFilters, b: UsageQueryFilters): boolean {
 }
 
 function queryError(error: unknown): string {
+  if (error instanceof TypeError) return "连不上本地服务，请确认 Y Token 仍在运行";
   return error instanceof Error ? error.message : "查询用量数据失败";
 }
 

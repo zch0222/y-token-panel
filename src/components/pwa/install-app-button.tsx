@@ -87,12 +87,12 @@ const manualSteps: Record<BrowserPlatform, string[]> = {
   ],
 };
 
-export function InstallAppButton() {
+export function InstallAppButton({ menu = false }: { menu?: boolean } = {}) {
   const desktop = useSyncExternalStore(emptySubscription, isDesktopApp, () => true);
-  return desktop ? null : <BrowserInstallAppButton />;
+  return desktop ? null : <BrowserInstallAppButton menu={menu} />;
 }
 
-function BrowserInstallAppButton() {
+function BrowserInstallAppButton({ menu }: { menu: boolean }) {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const standaloneInstalled = useSyncExternalStore(
@@ -178,7 +178,7 @@ function BrowserInstallAppButton() {
         title={installed ? "Y Token 已作为独立应用运行" : "将 Y Token 安装到这台设备"}
         disabled={installed || installing}
         onClick={() => void install()}
-        className="h-8 bg-card px-3 text-xs text-muted-foreground hover:text-foreground"
+        className={menu ? "h-10 w-full justify-start bg-card px-3 text-xs text-muted-foreground hover:text-foreground" : "h-8 bg-card px-3 text-xs text-muted-foreground hover:text-foreground"}
       >
         {installed ? (
           <Check />
@@ -187,7 +187,7 @@ function BrowserInstallAppButton() {
         ) : (
           <Download />
         )}
-        <span className="hidden sm:inline">{label}</span>
+        <span className={menu ? "inline" : "hidden sm:inline"}>{label}</span>
       </Button>
 
       <Dialog open={instructionsOpen} onOpenChange={setInstructionsOpen}>

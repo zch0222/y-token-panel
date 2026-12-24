@@ -115,6 +115,18 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
     return () => window.clearTimeout(timer);
   }, [refresh]);
 
+  const workbenchRef = useRef<HTMLDivElement>(null);
+  const scrollToWorkbenchIfNeeded = () => {
+    window.setTimeout(() => {
+      const element = workbenchRef.current;
+      if (!element || window.innerWidth >= 1024) return;
+      const rect = element.getBoundingClientRect();
+      if (rect.top < 0 || rect.top > window.innerHeight * 0.5) {
+        window.scrollTo({ top: window.scrollY + rect.top - 12, behavior: "smooth" });
+      }
+    }, 0);
+  };
+
   const applyTarget = (target: SelectionTarget) => {
     setPendingTarget(null);
     setWorkbenchDirty(false);
@@ -124,6 +136,7 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
       setCreating(false);
       setSelectedId(target.id);
     }
+    scrollToWorkbenchIfNeeded();
   };
 
   const requestTarget = (target: SelectionTarget) => {
@@ -191,7 +204,7 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
       {/* 顶部路径与状态条 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-2.5 py-1 text-[11px] text-muted-foreground">
+          <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-2.5 py-1 text-xs text-muted-foreground">
             <FileCode2 className="size-3.5 shrink-0 text-primary/80" />
             <span className="truncate font-mono">{view?.path}</span>
             <button
@@ -210,7 +223,7 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
           </div>
 
           {view !== null && (
-            <Badge variant="outline" className="font-mono text-[10px]">
+            <Badge variant="outline" className="font-mono text-[11px]">
               profile: {view.profile}
             </Badge>
           )}
@@ -218,7 +231,7 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
           {view?.exists === false && (
             <Badge
               variant="outline"
-              className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-600 dark:text-amber-400"
+              className="border-amber-500/40 bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
             >
               文件不存在，保存时自动创建
             </Badge>
@@ -227,7 +240,7 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
           {notice !== null && (
             <Badge
               variant="outline"
-              className="gap-1 border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-600 dark:text-emerald-400"
+              className="gap-1 border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-600 dark:text-emerald-400"
             >
               <Check className="size-3" />
               {notice}
@@ -336,7 +349,7 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
                       <Plus className="size-3.5 text-primary" />
                       <span>新建供应商</span>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    <div className="mt-0.5 text-xs text-muted-foreground">
                       右侧填写后直接保存
                     </div>
                   </div>
@@ -399,23 +412,23 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
                           />
                         )}
                         {isActive && (
-                          <Badge className="h-4 px-1.5 text-[10px]">当前默认</Badge>
+                          <Badge className="h-5 px-1.5 text-xs">当前默认</Badge>
                         )}
                       </div>
                     </div>
 
                     {displayName !== "" && displayName !== provider.id && (
-                      <div className="truncate pl-3 text-[11px] text-foreground/75">
+                      <div className="truncate pl-3 text-xs text-foreground/75">
                         {displayName}
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between gap-2 pl-3 text-[11px] text-muted-foreground">
-                      <span className="truncate font-mono text-[10px]">
+                    <div className="flex items-center justify-between gap-2 pl-3 text-xs text-muted-foreground">
+                      <span className="truncate text-xs">
                         {protocolText}
                         {host ? ` · ${host}` : provider.catalog && !host ? " · 内置端点" : ""}
                       </span>
-                      <span className="shrink-0 font-mono text-[10px]">
+                      <span className="shrink-0 text-xs">
                         {provider.hasExplicitModels
                           ? `${provider.models.length} 模型`
                           : provider.catalog
@@ -433,15 +446,15 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
                 </div>
               )}
             </div>
-            <div className="border-t border-border/60 px-3.5 py-2.5 text-[10px] leading-4 text-muted-foreground">
+            <div className="border-t border-border/60 px-3.5 py-2.5 text-xs leading-5 text-muted-foreground">
               管理 <code className="font-mono">llm-pi-ai.providers</code>
               ；DeepSeek 直连路由与部署方 home patch 提供商不在此列表。
             </div>
           </aside>
 
-          {/* 右侧：编辑工作台 + 原始配置（超宽屏停靠最右侧，其余宽度置于工作台上方） */}
+          {/* 右侧：编辑工作台 + 原始配置（原始配置置于工作台下方，超宽屏停靠最右侧） */}
           <div className="flex min-w-0 flex-col gap-4 min-[1800px]:flex-row min-[1800px]:items-start">
-            <div className="min-w-0 min-[1800px]:sticky min-[1800px]:top-4 min-[1800px]:order-2 min-[1800px]:w-[clamp(340px,26vw,760px)] min-[1800px]:shrink-0">
+            <div className="order-2 min-w-0 min-[1800px]:sticky min-[1800px]:top-4 min-[1800px]:w-[clamp(340px,26vw,760px)] min-[1800px]:shrink-0">
               <RawConfigPanel
                 path={view.path}
                 refreshKey={rawRevision}
@@ -451,7 +464,7 @@ export function DshConfigView({ onDirtyChange }: { onDirtyChange?: (dirty: boole
               />
             </div>
 
-            <div className="min-w-0 min-[1800px]:order-1 min-[1800px]:flex-1">
+            <div ref={workbenchRef} className="order-1 min-w-0 min-[1800px]:flex-1">
               {creating || selectedProvider !== null ? (
                 <DshProviderWorkbench
                   key={
@@ -565,14 +578,14 @@ function DshDefaultSelectionBar({ view }: { view: DshView }) {
               {selection.model}
             </code>
             {selection.reasoningEffort !== undefined && (
-              <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
+              <Badge variant="secondary" className="h-5 px-1.5 text-xs">
                 思考档位 {selection.reasoningEffort}
               </Badge>
             )}
             {!managed && (
               <Badge
                 variant="outline"
-                className="h-5 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] text-amber-700 dark:text-amber-300"
+                className="h-5 border-amber-500/40 bg-amber-500/10 px-1.5 text-xs text-amber-700 dark:text-amber-300"
               >
                 不在 llm-pi-ai 列表（可能由其他插件提供）
               </Badge>
@@ -580,20 +593,20 @@ function DshDefaultSelectionBar({ view }: { view: DshView }) {
             {modelMissing && (
               <Badge
                 variant="outline"
-                className="h-5 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] text-amber-700 dark:text-amber-300"
+                className="h-5 border-amber-500/40 bg-amber-500/10 px-1.5 text-xs text-amber-700 dark:text-amber-300"
               >
                 该模型已不在供应商的显式 models 中，请在 DSH 重新选择默认模型
               </Badge>
             )}
           </div>
         ) : (
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             profile 尚未覆盖 <code className="font-mono">agent-default-model</code>，沿用
             DSH 组合层默认值
           </span>
         )}
       </div>
-      <span className="text-[10px] leading-4 text-muted-foreground">
+      <span className="text-xs leading-5 text-muted-foreground">
         来自 <code className="font-mono">agent-default-model</code> 行；在模型行点「设为默认」更新
       </span>
     </section>

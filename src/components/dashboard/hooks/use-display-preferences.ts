@@ -12,7 +12,12 @@ export function useDisplayPreferences() {
     const timer = window.setTimeout(() => {
       try {
         const storedTheme = localStorage.getItem("y-token-theme");
-        if (storedTheme === "dark" || storedTheme === "light") setTheme(storedTheme);
+        const initialTheme = storedTheme === "dark" || storedTheme === "light"
+          ? storedTheme
+          : document.documentElement.classList.contains("dark") ? "dark" : "light";
+        setTheme(initialTheme);
+        document.documentElement.classList.toggle("dark", initialTheme === "dark");
+        document.documentElement.style.colorScheme = initialTheme;
         setCollapsed(localStorage.getItem("y-token-sidebar-collapsed") === "true");
         const refresh = Number(localStorage.getItem("y-token-auto-refresh") ?? "60000");
         if ([0, 30_000, 60_000, 300_000].includes(refresh)) setAutoRefresh(refresh);

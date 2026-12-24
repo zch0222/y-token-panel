@@ -47,7 +47,7 @@ type VisibleColumn = OptionalColumn | ResponsiveColumn;
 
 function LogSearch({ filters, onChange }: { filters: LogFilters; onChange: (filters: LogFilters) => void }) {
   return (
-    <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-card px-3 text-muted-foreground focus-within:border-ring sm:ml-auto sm:max-w-[280px]">
+    <div className="order-last flex h-9 w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-card px-3 text-muted-foreground focus-within:border-ring md:order-none md:ml-auto md:w-auto md:flex-1 md:max-w-[280px]">
       <Search className="size-3.5 shrink-0" />
       <input aria-label="检索请求日志" className="min-w-0 flex-1 text-xs text-foreground outline-none placeholder:text-muted-foreground" placeholder="搜索模型、项目、请求或会话 ID" maxLength={300} value={filters.search ?? ""} onChange={(event) => onChange({ ...filters, search: event.target.value })} />
       {filters.search && <button type="button" aria-label="清空搜索" onClick={() => onChange({ ...filters, search: undefined })} className="hover:text-foreground"><X className="size-3.5" /></button>}
@@ -138,7 +138,7 @@ export function RequestLogView({
         </div>
         <LogSearch filters={filters} onChange={onChange} />
         <DropdownMenu>
-          <DropdownMenuTrigger render={<Button type="button" variant="outline" size="sm" className="h-9" />}><SlidersHorizontal /><span className="hidden sm:inline">列与密度</span><span className="sm:hidden">列</span></DropdownMenuTrigger>
+          <DropdownMenuTrigger render={<Button type="button" variant="outline" size="sm" className="hidden h-9 md:inline-flex" />}><SlidersHorizontal /><span>列与密度</span></DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
             <DropdownMenuGroup>
               <DropdownMenuLabel>添加列</DropdownMenuLabel>

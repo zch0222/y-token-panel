@@ -128,11 +128,11 @@ export function DshModelRow({
   const reasoningSummary = (() => {
     if (model.reasoningEfforts === undefined) return null;
     if (model.reasoningEfforts === false) {
-      return <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">非推理</Badge>;
+      return <Badge variant="secondary" className="h-5 px-1.5 text-xs">非推理</Badge>;
     }
     const levels = Object.keys(model.reasoningEfforts);
     return (
-      <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+      <Badge variant="secondary" className="h-5 px-1.5 text-xs">
         {levels.length} 档思考
       </Badge>
     );
@@ -157,7 +157,7 @@ export function DshModelRow({
           ) : (
             <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
           )}
-          <span className="w-5 shrink-0 text-right font-mono text-[10px] text-muted-foreground/70">
+          <span className="w-5 shrink-0 text-right font-mono text-[11px] text-muted-foreground/70">
             {index + 1}
           </span>
           <div className="min-w-0 flex-1">
@@ -168,30 +168,30 @@ export function DshModelRow({
               {model.id.trim() === "" && (
                 <Badge
                   variant="outline"
-                  className="h-4 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] text-amber-600 dark:text-amber-400"
+                  className="h-5 border-amber-500/40 bg-amber-500/10 px-1.5 text-xs text-amber-600 dark:text-amber-400"
                 >
                   必填
                 </Badge>
               )}
               {isDefault && (
-                <Badge className="h-4 gap-1 px-1.5 text-[10px]">
+                <Badge className="h-5 gap-1 px-1.5 text-xs">
                   <Star className="size-2.5 fill-current" />
                   默认模型
                 </Badge>
               )}
             </div>
-            <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+            <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
               {model.name.trim() !== "" && (
                 <span className="truncate">{model.name.trim()}</span>
               )}
-              <span className="font-mono text-[10px]">
+              <span className="text-xs">
                 上下文 {formatCapacityShort(Number.isFinite(parsedContext) ? parsedContext : undefined)}
               </span>
-              <span className="font-mono text-[10px]">
+              <span className="text-xs">
                 输出 {formatCapacityShort(Number.isFinite(parsedMaxTokens) ? parsedMaxTokens : undefined)}
               </span>
               {model.input.includes("image") && (
-                <span className="inline-flex items-center gap-0.5 text-[10px]">
+                <span className="inline-flex items-center gap-0.5 text-xs">
                   <ImageIcon className="size-2.5" />
                   图片
                 </span>
@@ -213,7 +213,7 @@ export function DshModelRow({
                 (isDefault ? "当前已是默认模型" : "设为新会话默认模型")
               }
               onClick={onSetDefault}
-              className="h-7 px-2 text-[11px]"
+              className="h-7 px-2 text-xs"
             >
               {settingDefault ? (
                 <Loader2 className="size-3 animate-spin" />
@@ -252,7 +252,7 @@ export function DshModelRow({
         <div className="space-y-4 border-t border-border/65 bg-muted/10 px-4 py-4 sm:px-5">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block space-y-1.5">
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-xs font-medium text-muted-foreground">
                 模型 ID <span className="text-destructive">*</span>
               </span>
               <input
@@ -262,19 +262,19 @@ export function DshModelRow({
                 spellCheck={false}
                 className={cn(fieldInputClass, "font-mono text-xs")}
               />
-              <span className="block text-[10px] leading-4 text-muted-foreground">
+              <span className="block text-xs leading-5 text-muted-foreground">
                 作为请求的模型 ID，保存时去除首尾空白；同一供应商内不可重复。
               </span>
             </label>
             <label className="block space-y-1.5">
-              <span className="text-[11px] font-medium text-muted-foreground">显示名称</span>
+              <span className="text-xs font-medium text-muted-foreground">显示名称</span>
               <input
                 value={model.name}
                 onChange={(event) => onChange({ ...model, name: event.target.value })}
                 placeholder="留空时由 DSH 回退为模型 ID"
                 className={fieldInputClass}
               />
-              <span className="block text-[10px] leading-4 text-muted-foreground">
+              <span className="block text-xs leading-5 text-muted-foreground">
                 写入 models[].name，仅用于选择器与列表展示。
               </span>
             </label>
@@ -282,7 +282,7 @@ export function DshModelRow({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block space-y-1.5">
-              <span className="text-[11px] font-medium text-muted-foreground">最大上下文（tokens）</span>
+              <span className="text-xs font-medium text-muted-foreground">最大上下文（tokens）</span>
               <input
                 value={model.contextWindow}
                 onChange={(event) =>
@@ -297,11 +297,11 @@ export function DshModelRow({
                 )}
               />
               {contextInvalid ? (
-                <span className="block text-[10px] leading-4 text-destructive">
+                <span className="block text-xs leading-5 text-destructive">
                   需为正整数，支持 256K / 1M 简写；留空表示沿用默认。
                 </span>
               ) : (
-                <span className="block text-[10px] leading-4 text-muted-foreground">
+                <span className="block text-xs leading-5 text-muted-foreground">
                   {model.contextWindow.trim() === ""
                     ? "不写 contextWindow，按路由 defaultContextWindow 或内置目录回退。"
                     : "将写入 models[].contextWindow（整数 token 数）；支持 K / M 简写。"}
@@ -309,7 +309,7 @@ export function DshModelRow({
               )}
             </label>
             <label className="block space-y-1.5">
-              <span className="text-[11px] font-medium text-muted-foreground">最大输出（maxTokens）</span>
+              <span className="text-xs font-medium text-muted-foreground">最大输出（maxTokens）</span>
               <input
                 value={model.maxTokens}
                 onChange={(event) => onChange({ ...model, maxTokens: event.target.value })}
@@ -322,11 +322,11 @@ export function DshModelRow({
                 )}
               />
               {maxTokensInvalid ? (
-                <span className="block text-[10px] leading-4 text-destructive">
+                <span className="block text-xs leading-5 text-destructive">
                   需为正整数，支持 256K / 1M 简写；留空表示沿用默认。
                 </span>
               ) : (
-                <span className="block text-[10px] leading-4 text-muted-foreground">
+                <span className="block text-xs leading-5 text-muted-foreground">
                   {model.maxTokens.trim() === ""
                     ? "不写 maxTokens，按路由 defaultMaxTokens / 目录 / 128K 回退。"
                     : "显式 maxTokens 也会成为该模型的配置输出上限。"}
@@ -337,8 +337,8 @@ export function DshModelRow({
 
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-muted-foreground">输入模态（input）</span>
-              <span className="text-[10px] text-muted-foreground">
+              <span className="text-xs font-medium text-muted-foreground">输入模态（input）</span>
+              <span className="text-xs text-muted-foreground">
                 {model.inputExplicit
                   ? "显式声明，保存时写入 models[].input"
                   : `未覆盖，按目录 / defaultInput / text 回退${
@@ -383,13 +383,13 @@ export function DshModelRow({
                       inputExplicit: false,
                     })
                   }
-                  className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                  className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                 >
                   恢复继承
                 </button>
               )}
             </div>
-            <p className="text-[10px] leading-4 text-muted-foreground">
+            <p className="text-xs leading-5 text-muted-foreground">
               只声明端点实际支持的模态；DSH 的 pi-ai 模型仅接受 text / image。没有声明 input
               的模型先沿用目录，再回退到路由 defaultInput（默认 [text]）。
             </p>
@@ -398,10 +398,10 @@ export function DshModelRow({
           <div className="rounded-lg border border-border/70 bg-background/45 px-3 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-[11px] font-medium text-foreground">
+                <div className="text-xs font-medium text-foreground">
                   思考档位（reasoningEfforts）
                 </div>
-                <div className="mt-0.5 text-[10px] leading-4 text-muted-foreground">
+                <div className="mt-0.5 text-xs leading-5 text-muted-foreground">
                   每个键是选择器提供的档位，值是发给 API 的写法（如 max → xhigh 可重命名网关档位）。
                 </div>
               </div>
@@ -434,7 +434,7 @@ export function DshModelRow({
             </div>
 
             {!enabled ? (
-              <p className="mt-2 text-[10px] leading-4 text-muted-foreground">
+              <p className="mt-2 text-xs leading-5 text-muted-foreground">
                 {model.reasoningEfforts === false
                   ? "已显式声明 reasoningEfforts: false（非推理模型）。打开开关后会改为显式档位；不打开则保存时保留 false。"
                   : "未声明 reasoningEfforts：内置目录模型沿用目录记录的推理能力；未收录的手写模型默认不推理。打开开关后初始提供 low / medium / high。"}
@@ -442,7 +442,7 @@ export function DshModelRow({
             ) : (
               <div className="mt-3 space-y-2">
                 {Object.entries(record).length === 0 && (
-                  <div className="rounded-md border border-destructive/35 bg-destructive/8 px-2.5 py-2 text-[11px] text-destructive">
+                  <div className="rounded-md border border-destructive/35 bg-destructive/8 px-2.5 py-2 text-xs text-destructive">
                     尚未声明任何档位；请至少添加一个 off 以外的思考档位，或关闭开关。
                   </div>
                 )}
@@ -497,7 +497,7 @@ export function DshModelRow({
                           ))}
                         </SelectContent>
                       </Select>
-                      <span className="text-[11px] text-muted-foreground">→</span>
+                      <span className="text-xs text-muted-foreground">→</span>
                       <input
                         value={wire ?? ""}
                         disabled={level === "off" || reasoning.fixedValues}
@@ -569,7 +569,7 @@ export function DshModelRow({
                     </SelectContent>
                   </Select>
                 )}
-                <p className="text-[10px] leading-4 text-muted-foreground">
+                <p className="text-xs leading-5 text-muted-foreground">
                   {reasoning.fixedValues
                     ? "Gemini API 协议只接受 minimal / low / medium / high / xhigh，且值固定与档位同名、没有 off。"
                     : "只有 off 可留空或自定义值；其他档位必须填写非空字符串，且至少保留一个思考档位。"}
@@ -581,7 +581,7 @@ export function DshModelRow({
           </div>
 
           {preservedKeys.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               <span>未在此处展示的模型字段保存时原样保留：</span>
               {preservedKeys.map((key) => (
                 <code key={key} className="rounded bg-muted px-1.5 py-0.5 font-mono">

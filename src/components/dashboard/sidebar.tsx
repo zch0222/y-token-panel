@@ -18,7 +18,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import type { MouseEvent as ReactMouseEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -101,7 +101,7 @@ function NavigationList({
     <nav className="space-y-1" aria-label="主导航">
       {navigationGroups.map((group, index) => (
         <div key={group.label} className={cn(index > 0 && "pt-4")}>
-          <div className={cn("mb-1 px-3 text-[11px] font-medium tracking-wider text-muted-foreground/70", collapsed && "hidden")}>
+          <div className={cn("mb-1 px-3 text-[11px] font-medium tracking-wider text-muted-foreground", collapsed && "hidden")}>
             {group.label}
           </div>
           {index > 0 && <div className={cn("mx-2 mb-2 border-t border-border/60", collapsed ? "block" : "hidden")} />}
@@ -139,10 +139,11 @@ export function MobileNavigation({
   onViewChange,
   open,
   onOpenChange,
-}: Pick<SidebarProps, "route" | "view" | "onViewChange"> & { open: boolean; onOpenChange: (open: boolean) => void }) {
+  accountEntries,
+}: Pick<SidebarProps, "route" | "view" | "onViewChange"> & { open: boolean; onOpenChange: (open: boolean) => void; accountEntries?: ReactNode }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="inset-y-0 left-0 flex h-dvh max-h-none w-[280px] max-w-[calc(100%-3rem)] translate-x-0 translate-y-0 flex-col gap-0 rounded-none rounded-r-xl border-r border-border p-0 data-open:slide-in-from-left data-closed:slide-out-to-left sm:max-w-[280px]">
+      <DialogContent keepMounted={accountEntries !== undefined} className="inset-y-0 left-0 flex h-dvh max-h-none w-[280px] max-w-[calc(100%-3rem)] translate-x-0 translate-y-0 flex-col gap-0 rounded-none rounded-r-xl border-r border-border p-0 data-open:slide-in-from-left data-closed:slide-out-to-left sm:max-w-[280px]">
         <DialogHeader className="flex h-16 shrink-0 flex-row items-center gap-3 border-b border-border/70 px-5">
           <BrandMark />
           <div><DialogTitle className="text-[15px] tracking-[0.12em]">Y TOKEN</DialogTitle><DialogDescription className="mt-1 text-[11px]">AI Harness Monitor</DialogDescription></div>
@@ -150,6 +151,7 @@ export function MobileNavigation({
         <div className="flex-1 overflow-y-auto p-3">
           <NavigationList route={route} view={view} onViewChange={(next) => { onViewChange(next); onOpenChange(false); }} />
         </div>
+        {accountEntries && <div className="shrink-0 space-y-2 border-t border-border/70 p-3">{accountEntries}</div>}
       </DialogContent>
     </Dialog>
   );
@@ -191,15 +193,16 @@ export function MobileTabBar({
     { id: "logs", label: "日志", icon: ListChecks },
     { id: "more", label: "更多", icon: Ellipsis },
   ];
+  const tabViews = tabs.flatMap((tab) => tab.id === "more" ? [] : [tab.id]);
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] md:hidden" aria-label="移动端底部导航">
       {tabs.map((tab) => {
         const Icon = tab.icon;
-        const active = tab.id !== "more" && view === tab.id;
+        const active = tab.id === "more" ? !tabViews.includes(view) : view === tab.id;
         const tabId = tab.id;
         if (tabId === "more") {
           return (
-            <button key={tabId} type="button" aria-label="打开主导航" onClick={onOpenNavigation} className="flex h-16 flex-col items-center justify-center gap-1 text-[11px] text-muted-foreground">
+            <button key={tabId} type="button" aria-label="打开主导航" onClick={onOpenNavigation} className={cn("flex h-16 flex-col items-center justify-center gap-1 text-[11px]", active ? "font-medium text-primary" : "text-muted-foreground")}>
               <Icon className="size-[18px]" strokeWidth={1.75} />{tab.label}
             </button>
           );

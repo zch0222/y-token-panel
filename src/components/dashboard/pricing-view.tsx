@@ -184,8 +184,8 @@ export function PricingView({ onPricingChanged }: { onPricingChanged?: () => voi
 
   return (
     <section className="panel overflow-hidden">
-      <div className="flex flex-wrap items-center gap-3 border-b border-border/70 px-5 py-4">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-center gap-3 border-b border-border/70 px-4 py-4 sm:px-5">
+        <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
           <h2 className="text-sm font-medium">模型价格目录</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             内置 236 条 cc-switch 价格 seed；models.dev 与用户覆盖写入本地 model-pricing.json。成本是估算，不是供应商账单。
@@ -195,7 +195,8 @@ export function PricingView({ onPricingChanged }: { onPricingChanged?: () => voi
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="搜索模型 ID / 名称"
-          className={cn(inputClass, "max-w-[260px]")}
+          aria-label="搜索模型价格"
+          className={cn(inputClass, "max-w-none sm:max-w-[260px]")}
         />
         <Button type="button" variant="outline" size="sm" onClick={() => openEditor(emptyEditor)}>
           <Plus /> 新增价格
@@ -226,18 +227,19 @@ export function PricingView({ onPricingChanged }: { onPricingChanged?: () => voi
           <span>
             上次同步：{sync?.lastSyncAt ? formatTime(sync.lastSyncAt) : "从未同步"}
           </span>
-          {sync?.lastSyncError && <span className="text-red-400">最近错误：{sync.lastSyncError}</span>}
+          {sync?.lastSyncError && <span className="text-danger">最近错误：{sync.lastSyncError}</span>}
         </div>
         <div className="truncate" title={data?.configPath}>覆盖文件：{data?.configPath ?? "—"}</div>
       </div>
 
       {error && (
-        <div className="mx-5 mt-4 flex items-center gap-2 rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-400">
-          <CircleAlert className="size-3.5" /> {error}
+        <div role="alert" className="mx-5 mt-4 flex items-center gap-2 rounded-lg border border-danger/25 bg-danger-surface px-3 py-2 text-xs text-danger">
+          <CircleAlert className="size-3.5 shrink-0" /> {error}
         </div>
       )}
-      {notice && <div className="mx-5 mt-4 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">{notice}</div>}
+      {notice && <div className="mx-5 mt-4 rounded-lg border border-success/25 bg-success-surface px-3 py-2 text-xs text-success">{notice}</div>}
 
+      <div className="hidden md:block">
       <Table className="min-w-[980px]">
         <TableHeader>
           <TableRow>
@@ -276,6 +278,44 @@ export function PricingView({ onPricingChanged }: { onPricingChanged?: () => voi
           ))}
         </TableBody>
       </Table>
+      </div>
+      <div className="divide-y divide-border/70 md:hidden">
+        {loading ? (
+          <div className="p-8 text-center text-xs text-muted-foreground">正在加载价格目录…</div>
+        ) : filtered.length === 0 ? (
+          <div className="p-8 text-center text-xs text-muted-foreground">没有匹配的模型价格</div>
+        ) : filtered.slice(0, 300).map((row) => (
+          <div key={row.modelId} className="p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="break-all font-medium">{row.displayName}</div>
+                <div className="mt-0.5 break-all font-mono text-xs text-muted-foreground">{row.modelId}</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button type="button" variant="outline" size="sm" aria-label={`编辑 ${row.modelId}`} onClick={() => openEditor({ originalId: row.modelId, ...row })}>
+                  <Pencil />编辑
+                </Button>
+                <Button type="button" variant="ghost" size="icon-sm" aria-label={`删除 ${row.modelId}`} onClick={() => void remove(row.modelId)}>
+                  <Trash2 />
+                </Button>
+              </div>
+            </div>
+            <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+              {([
+                ["输入 / 1M", row.inputCostPerMillion],
+                ["输出 / 1M", row.outputCostPerMillion],
+                ["缓存读 / 1M", row.cacheReadCostPerMillion],
+                ["缓存写 / 1M", row.cacheCreationCostPerMillion],
+              ] as const).map(([label, value]) => (
+                <div key={label} className="flex items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="tabular-nums">{priceText(value)}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ))}
+      </div>
       {filtered.length > 300 && (
         <div className="border-t border-border/70 px-5 py-3 text-xs text-muted-foreground">
           仅显示前 300 / {formatCompact(filtered.length)} 条，请用搜索缩小范围。
@@ -307,7 +347,7 @@ export function PricingView({ onPricingChanged }: { onPricingChanged?: () => voi
                 </label>
               ))}
               {editorError && (
-                <div role="alert" className="col-span-2 flex items-start gap-2 rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                <div role="alert" className="col-span-2 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger-surface px-3 py-2 text-xs text-danger">
                   <CircleAlert className="mt-0.5 size-3.5 shrink-0" /> <span>{editorError}</span>
                 </div>
               )}

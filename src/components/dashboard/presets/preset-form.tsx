@@ -31,7 +31,7 @@ export function Field({
 }) {
   return (
     <div className={className}>
-      <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
+      <div className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
         <span>
           {label}
           {required && <span className="ml-0.5 text-destructive">*</span>}
@@ -40,13 +40,13 @@ export function Field({
           )}
         </span>
         {code && (
-          <span className="font-mono text-[10px] font-normal opacity-75">
+          <span className="font-mono text-[11px] font-normal opacity-75">
             {code}
           </span>
         )}
       </div>
       {children}
-      {error && <div className="mt-1 text-[10px] text-destructive">{error}</div>}
+      {error && <div className="mt-1 text-xs text-destructive">{error}</div>}
     </div>
   );
 }
@@ -72,7 +72,7 @@ export function Segmented<T extends string>({
           title={option.title}
           onClick={() => onChange(option.value)}
           className={cn(
-            "inline-flex h-full items-center rounded-md px-2.5 text-[11px] font-medium transition-colors",
+            "inline-flex h-full items-center rounded-md px-2.5 text-xs font-medium transition-colors",
             value === option.value
               ? "bg-primary text-primary-foreground shadow-xs"
               : "text-muted-foreground hover:text-foreground",

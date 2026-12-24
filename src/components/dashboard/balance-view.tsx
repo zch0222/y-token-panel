@@ -146,7 +146,7 @@ function BalanceDataRows({ rows, now }: { rows: BalanceData[]; now: number }) {
             )}
             <div className="flex min-w-0 items-baseline gap-2">
               {invalid ? (
-                <span className="truncate text-[15px] font-medium text-red-400">
+                <span className="truncate text-[15px] font-medium text-danger">
                   {row.invalidMessage ?? "Key 已失效"}
                 </span>
               ) : (
@@ -154,7 +154,7 @@ function BalanceDataRows({ rows, now }: { rows: BalanceData[]; now: number }) {
                   <span
                     className={cn(
                       "text-[22px] font-semibold leading-none tracking-[-0.02em] tabular-nums",
-                      row.remaining !== null && row.remaining !== undefined && row.remaining <= 0 && "text-red-400",
+                      row.remaining !== null && row.remaining !== undefined && row.remaining <= 0 && "text-danger",
                     )}
                   >
                     {row.remaining !== null && row.remaining !== undefined
@@ -254,7 +254,7 @@ function ProviderCard({
             ) : feedback === "ok" ? (
               <Check className="text-emerald-500" />
             ) : feedback === "fail" ? (
-              <CircleX className="text-red-400" />
+              <CircleX className="text-danger" />
             ) : (
               <RefreshCw />
             )}
@@ -275,7 +275,7 @@ function ProviderCard({
             size="icon-sm"
             aria-label="删除供应商"
             onClick={onDelete}
-            className="text-muted-foreground hover:text-red-400"
+            className="text-muted-foreground hover:text-danger"
           >
             <Trash2 />
           </Button>
@@ -308,7 +308,7 @@ function ProviderCard({
             <div
               className={cn(
                 "flex items-start gap-1.5",
-                transient ? "text-amber-500" : "text-red-400",
+                transient ? "text-warning" : "text-danger",
               )}
             >
               {transient ? (
@@ -323,7 +323,7 @@ function ProviderCard({
               </span>
             </div>
             {keyInvalid && lastResult.data?.some((row) => row.invalidMessage) && (
-              <div className="mt-1 text-red-400">
+              <div className="mt-1 text-danger">
                 {lastResult.data.find((row) => row.invalidMessage)?.invalidMessage}
               </div>
             )}
@@ -346,7 +346,7 @@ function ProviderCard({
           {fromSnapshot && "（展示上次成功值）"}
         </span>
         {cooldownActive && entry ? (
-          <span className="inline-flex items-center gap-1 tabular-nums text-amber-500" title={entry.cooldownReason ?? undefined}>
+          <span className="inline-flex items-center gap-1 tabular-nums text-warning" title={entry.cooldownReason ?? undefined}>
             <Clock className="size-3" />
             冷却中，{formatCooldownRemaining(entry.cooldownUntil - now)}后可刷新
           </span>
@@ -851,7 +851,7 @@ function ProviderDialog({
               </label>
             )}
             {error && (
-              <div role="alert" className="flex items-start gap-1.5 rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-400">
+              <div role="alert" className="flex items-start gap-1.5 rounded-lg border border-danger/25 bg-danger-surface px-3 py-2 text-xs leading-5 text-danger">
                 <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
                 <span>{error}</span>
               </div>
@@ -1119,7 +1119,7 @@ export function BalanceView() {
       </div>
 
       {actionError && (
-        <div className="flex items-center gap-3 rounded-lg border border-red-500/25 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+        <div className="flex items-center gap-3 rounded-lg border border-danger/25 bg-danger-surface px-4 py-3 text-sm text-danger">
           <CircleAlert className="size-4 shrink-0" />
           <span className="flex-1">{actionError}</span>
           <Button type="button" variant="ghost" size="sm" onClick={() => setActionError(null)}>

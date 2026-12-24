@@ -110,7 +110,7 @@ export function ModelPricingBindingDialog({
             </div>
           )}
           {!selected && models.length === 0 && <div className="text-xs text-warning">价格目录为空，请先新增或同步模型价格。</div>}
-          {error && <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-400"><CircleAlert className="size-3.5" />{error}</div>}
+          {error && <div role="alert" className="flex items-center gap-2 rounded-lg border border-danger/25 bg-danger-surface px-3 py-2 text-xs text-danger"><CircleAlert className="size-3.5" />{error}</div>}
           <p className="text-[11px] leading-5 text-muted-foreground">解除绑定仅影响后续请求；已经计算的历史成本会保留。</p>
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             {editor.targetModelId && (

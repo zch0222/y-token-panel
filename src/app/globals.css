@@ -8,7 +8,7 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-noto-sans), "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+  --font-mono: var(--font-jetbrains-mono), var(--font-noto-sans), "PingFang SC", "Microsoft YaHei", ui-monospace, monospace;
   --font-heading: var(--font-sans);
   --color-sidebar-ring: var(--ring);
   --color-sidebar-border: var(--border);
@@ -63,7 +63,7 @@
   --card-foreground: #20242a;
   --popover: #ffffff;
   --popover-foreground: #20242a;
-  --primary: #0e7fb3;
+  --primary: #0c76a8;
   --primary-foreground: #ffffff;
   --primary-strong: #159bd3;
   --primary-border: #bfe3f2;
@@ -72,17 +72,17 @@
   --muted: #eef1f4;
   --muted-foreground: #5f6975;
   --accent: #e8f4fa;
-  --accent-foreground: #0e7fb3;
-  --success: #0f8a4c;
+  --accent-foreground: #0b719f;
+  --success: #0e7e46;
   --success-surface: #e8f6ee;
-  --warning: #a96500;
+  --warning: #a05f00;
   --warning-surface: #fdf3e3;
-  --danger: #c93a3a;
+  --danger: #c33838;
   --danger-surface: #fcecec;
   --destructive: #c93a3a;
   --border: #e1e5e9;
   --input: #dfe4e8;
-  --ring: #bfe3f2;
+  --ring: #0c76a8;
   --chart-1: #32b6ed;
   --chart-2: #8b7cf6;
   --chart-3: #4cc9a5;
@@ -129,7 +129,7 @@
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
   }
   html {
     @apply font-sans;

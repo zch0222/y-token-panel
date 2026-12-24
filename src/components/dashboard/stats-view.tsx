@@ -146,9 +146,9 @@ function formatMetricValue(metric: StatsMetric, value: number): string {
 const HEAT_CLASSES = [
   "bg-muted/40",
   "bg-primary/15",
-  "bg-primary/35",
-  "bg-primary/55",
-  "bg-primary/80",
+  "bg-primary/30",
+  "bg-primary/45",
+  "bg-primary",
 ] as const;
 
 function heatLevel(value: number, max: number): number {
@@ -245,7 +245,7 @@ function EmptyNotice({ text, hint }: { text: string; hint?: string }) {
 
 function InlineNotice({ text }: { text: string }) {
   return (
-    <div className="flex items-start gap-2 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5 text-xs leading-5 text-amber-500">
+    <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning-surface px-3 py-2.5 text-xs leading-5 text-warning">
       <CircleHelp className="mt-0.5 size-3.5 shrink-0" />
       {text}
     </div>
@@ -717,7 +717,7 @@ function DayCell({
       className={cn(
         "flex h-[52px] flex-col items-center justify-center rounded-md border border-transparent text-xs transition",
         HEAT_CLASSES[level],
-        level >= 3 ? "text-primary-foreground" : bucket ? "text-foreground" : "text-muted-foreground/55",
+        level >= 4 ? "text-primary-foreground" : bucket ? "text-foreground" : "text-muted-foreground",
         !bucket && "hover:bg-muted/50",
         bucket && "hover:brightness-125",
         selected && "ring-2 ring-inset ring-primary",
@@ -729,7 +729,7 @@ function DayCell({
         <span
           className={cn(
             "mt-0.5 text-[10px] leading-3 tabular-nums",
-            level >= 3 ? "text-primary-foreground/85" : "text-muted-foreground",
+            level >= 4 ? "text-primary-foreground/90" : "text-foreground",
           )}
         >
           {formatMetricValue(metric, value)}
@@ -828,11 +828,11 @@ function MonthCalendar({
                 className={cn(
                   "flex h-16 flex-col items-center justify-center rounded-md border border-transparent px-2 text-xs transition",
                   HEAT_CLASSES[level],
-                  level >= 3
+                  level >= 4
                     ? "text-primary-foreground"
                     : bucket
                       ? "text-foreground"
-                      : "text-muted-foreground/55",
+                      : "text-muted-foreground",
                   !bucket && "hover:bg-muted/50",
                   bucket && "hover:brightness-125",
                   key === selectedMonth && "ring-2 ring-inset ring-primary",
@@ -843,7 +843,7 @@ function MonthCalendar({
                   <span
                     className={cn(
                       "mt-1 text-[10px] leading-3 tabular-nums",
-                      level >= 3 ? "text-primary-foreground/85" : "text-muted-foreground",
+                      level >= 4 ? "text-primary-foreground/90" : "text-foreground",
                     )}
                   >
                     {formatMetricValue(metric, value)}

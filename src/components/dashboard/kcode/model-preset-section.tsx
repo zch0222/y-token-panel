@@ -115,10 +115,10 @@ export function ModelPresetSection({
   return (
     <div className="rounded-xl border border-primary/25 bg-primary/[0.045] px-3.5 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
           <BookMarked className="size-3.5 text-primary" />
           模型预设
-          <span className="font-mono text-[10px] font-normal opacity-75">
+          <span className="font-mono text-[11px] font-normal opacity-75">
             model preset
           </span>
         </div>
@@ -130,7 +130,7 @@ export function ModelPresetSection({
               disabled={disabled}
               onClick={() => setMode(mode)}
               className={cn(
-                "inline-flex h-full items-center rounded-md px-2.5 text-[11px] font-medium transition-colors",
+                "inline-flex h-full items-center rounded-md px-2.5 text-xs font-medium transition-colors",
                 draft.presetMode === mode
                   ? "bg-primary text-primary-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -188,11 +188,11 @@ export function ModelPresetSection({
                         <span className={cn("truncate", !preset.enabled && "opacity-60")}>
                           {preset.name}
                         </span>
-                        <span className="truncate text-[11px] text-muted-foreground">
+                        <span className="truncate text-xs text-muted-foreground">
                           {formatPresetSummary(preset)}
                         </span>
                         {!preset.enabled && (
-                          <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                          <span className="rounded bg-muted px-1 text-xs text-muted-foreground">
                             已停用
                           </span>
                         )}
@@ -201,17 +201,17 @@ export function ModelPresetSection({
                   </SelectContent>
                 </Select>
                 {draft.presetId !== undefined && resolved === null && (
-                  <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                  <span className="text-xs text-amber-600 dark:text-amber-400">
                     所选预设已被删除，请重新选择
                   </span>
                 )}
               </div>
               {/* 与自动匹配同款摘要：选的是哪条、会写进去什么，不用点开下拉也能看见。 */}
               {resolved !== null && (
-                <div className="text-[11px] text-muted-foreground">
+                <div className="text-xs text-muted-foreground">
                   {formatPresetSummary(resolved.preset)}
                   {!resolved.preset.enabled && (
-                    <span className="ml-1.5 rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                    <span className="ml-1.5 rounded bg-muted px-1 text-xs text-muted-foreground">
                       已停用（手动选择仍然生效）
                     </span>
                   )}
@@ -262,14 +262,14 @@ export function ModelPresetSection({
                 </strong>
               </span>
               {resolved.match !== undefined && (
-                <span className="font-mono text-[11px] text-muted-foreground">
+                <span className="text-xs text-muted-foreground">
                   规则 {resolved.match.pattern}
                   {resolved.match.candidate !== draft.model.trim().toLowerCase() &&
                     ` · 比对名 ${resolved.match.candidate}`}
                 </span>
               )}
             </div>
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-xs text-muted-foreground">
               {formatPresetSummary(resolved.preset)}
             </div>
           </div>
@@ -278,13 +278,13 @@ export function ModelPresetSection({
         {resolved !== null && draft.presetMode !== "none" && (
           <div className="flex flex-wrap items-center gap-2">
             {diff.length === 0 ? (
-              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
+              <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
                 <Check className="size-3" />
                 与当前配置一致
               </span>
             ) : (
               <>
-                <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                <span className="text-xs text-amber-600 dark:text-amber-400">
                   与当前配置有 {diff.length} 处差异：{diff.join("、")}
                 </span>
                 <Button
@@ -303,14 +303,14 @@ export function ModelPresetSection({
             )}
             {autoApplied && (
               <>
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-xs text-muted-foreground">
                   已按预设自动填充
                 </span>
                 <button
                   type="button"
                   disabled={disabled}
                   onClick={() => onChange(resetPresetFields(draft))}
-                  className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                  className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                 >
                   撤销
                 </button>

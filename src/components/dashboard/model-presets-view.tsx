@@ -134,6 +134,18 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
     return () => window.clearTimeout(timer);
   }, [refresh]);
 
+  const workbenchRef = useRef<HTMLDivElement>(null);
+  const scrollToWorkbenchIfNeeded = () => {
+    window.setTimeout(() => {
+      const element = workbenchRef.current;
+      if (!element || window.innerWidth >= 1024) return;
+      const rect = element.getBoundingClientRect();
+      if (rect.top < 0 || rect.top > window.innerHeight * 0.5) {
+        window.scrollTo({ top: window.scrollY + rect.top - 12, behavior: "smooth" });
+      }
+    }, 0);
+  };
+
   const applyTarget = (target: SelectionTarget) => {
     setPendingTarget(null);
     setEditorDirty(false);
@@ -143,6 +155,7 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
       setCreating(false);
       setSelectedId(target.id);
     }
+    scrollToWorkbenchIfNeeded();
   };
 
   const requestTarget = (target: SelectionTarget) => {
@@ -276,7 +289,7 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
       {/* 顶部路径与状态条 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-2.5 py-1 text-[11px] text-muted-foreground">
+          <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-2.5 py-1 text-xs text-muted-foreground">
             <BookMarked className="size-3.5 shrink-0 text-primary/80" />
             <span className="truncate font-mono">{library?.path}</span>
             <button
@@ -297,7 +310,7 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
           {library?.exists === false && (
             <Badge
               variant="outline"
-              className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-600 dark:text-amber-400"
+              className="border-amber-500/40 bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
             >
               文件不存在，保存第一条预设时自动创建
             </Badge>
@@ -306,7 +319,7 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
           {notice !== null && (
             <Badge
               variant="outline"
-              className="gap-1 border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-600 dark:text-emerald-400"
+              className="gap-1 border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-600 dark:text-emerald-400"
             >
               <Check className="size-3" />
               {notice}
@@ -420,7 +433,7 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
               {matchTest.trim() !== "" && (
                 <div
                   className={cn(
-                    "mt-1.5 px-1 text-[11px]",
+                    "mt-1.5 px-1 text-xs",
                     matchResult === null ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400",
                   )}
                 >
@@ -444,7 +457,7 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
                     <Plus className="size-3.5 text-primary" />
                     <span>新建预设</span>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                  <div className="mt-0.5 text-xs text-muted-foreground">
                     右侧填写后直接保存
                   </div>
                 </div>
@@ -481,7 +494,7 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
                       {!preset.enabled && (
                         <Badge
                           variant="outline"
-                          className="h-4 px-1.5 text-[10px] text-muted-foreground"
+                          className="h-5 px-1.5 text-xs text-muted-foreground"
                         >
                           已停用
                         </Badge>
@@ -489,7 +502,7 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
                       {preset.vendor && (
                         <Badge
                           variant="secondary"
-                          className="max-w-24 px-1.5 text-[10px] font-normal"
+                          className="max-w-24 px-1.5 text-xs font-normal"
                         >
                           <span className="truncate">{preset.vendor}</span>
                         </Badge>
@@ -497,13 +510,13 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
                     </div>
                   </div>
 
-                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+                  <div className="truncate text-xs text-muted-foreground">
                     {formatPresetRules(preset) || "未设置匹配规则"}
                   </div>
 
                   {/* 摘要允许换行：右侧能力图标最多占 5 个，信息多的预设截断会丢掉协议等尾部信息。 */}
                   <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 text-[11px] leading-4 text-muted-foreground">
+                    <span className="min-w-0 text-xs leading-5 text-muted-foreground">
                       {formatPresetSummary(preset)}
                     </span>
                     <span className="flex shrink-0 items-center gap-1">
@@ -568,7 +581,7 @@ export function ModelPresetsView({ onDirtyChange }: { onDirtyChange?: (dirty: bo
         </aside>
 
         {/* 右侧：预设编辑器 */}
-        <div className="min-w-0">
+        <div ref={workbenchRef} className="min-w-0">
           {creating || selectedPreset !== null ? (
             <PresetEditor
               key={

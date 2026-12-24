@@ -168,7 +168,7 @@ export function HarnessApplyPanel({ preset }: { preset: ModelPreset }) {
     <div className="space-y-3 rounded-xl border border-border/75 bg-background/35 p-4">
       <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1.4fr)_auto] xl:items-end">
         <div>
-          <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+          <div className="mb-1 text-xs font-medium text-muted-foreground">
             供应商
           </div>
           <Select
@@ -191,7 +191,7 @@ export function HarnessApplyPanel({ preset }: { preset: ModelPreset }) {
               {providers.map((provider) => (
                 <SelectItem key={provider.id} value={provider.id}>
                   <span className="font-mono text-xs">{provider.id}</span>
-                  <span className="truncate text-[11px] text-muted-foreground">
+                  <span className="truncate text-xs text-muted-foreground">
                     {[str(provider.provider.type), extractHost(str(provider.provider.base_url))]
                       .filter(Boolean)
                       .join(" · ")}
@@ -203,7 +203,7 @@ export function HarnessApplyPanel({ preset }: { preset: ModelPreset }) {
         </div>
 
         <div>
-          <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+          <div className="mb-1 text-xs font-medium text-muted-foreground">
             模型 ID
           </div>
           <input
@@ -216,9 +216,9 @@ export function HarnessApplyPanel({ preset }: { preset: ModelPreset }) {
         </div>
 
         <div>
-          <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
+          <div className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
             <span>别名键</span>
-            <span className="font-mono text-[10px] font-normal opacity-75">
+            <span className="font-mono text-[11px] font-normal opacity-75">
               models.&lt;alias&gt;
             </span>
           </div>
@@ -302,7 +302,7 @@ export function HarnessApplyPanel({ preset }: { preset: ModelPreset }) {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         {blockedReason !== null && view !== null ? (
           <span className="text-amber-600 dark:text-amber-400">{blockedReason}</span>
         ) : (

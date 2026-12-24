@@ -39,6 +39,13 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
       className={`${notoSansSC.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var t=localStorage.getItem("y-token-theme");if(t==="dark"){document.documentElement.classList.add("dark");document.documentElement.style.colorScheme="dark";}}catch(e){}})()`,
+          }}
+        />
+      </head>
       <body className="min-h-full">
         <TooltipProvider delay={350}>{children}</TooltipProvider>
         <ServiceWorkerRegister />

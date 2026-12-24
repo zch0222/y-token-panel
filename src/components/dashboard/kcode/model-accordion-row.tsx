@@ -216,6 +216,7 @@ export function ModelAccordionRow({
         aria-expanded={expanded}
         onClick={onToggleExpand}
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             onToggleExpand();
@@ -242,20 +243,20 @@ export function ModelAccordionRow({
               </span>
 
               {isDefault && (
-                <Badge className="h-4 px-1.5 text-[10px]">
+                <Badge className="h-5 px-1.5 text-xs">
                   <Sparkles className="size-2.5" />
                   默认
                 </Badge>
               )}
               {isInSecondaryPool && (
-                <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                <Badge variant="secondary" className="h-5 px-1.5 text-xs">
                   子代理
                 </Badge>
               )}
               {isNew && (
                 <Badge
                   variant="outline"
-                  className="h-4 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] text-amber-600 dark:text-amber-400"
+                  className="h-5 border-amber-500/40 bg-amber-500/10 px-1.5 text-xs text-amber-600 dark:text-amber-400"
                 >
                   未保存
                 </Badge>
@@ -263,26 +264,26 @@ export function ModelAccordionRow({
               {hasValidationIssue && (
                 <Badge
                   variant="destructive"
-                  className="h-4 px-1.5 text-[10px]"
+                  className="h-5 px-1.5 text-xs"
                 >
                   待完善
                 </Badge>
               )}
             </div>
 
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground">
               {draft.displayName && (
                 <span className="truncate text-foreground/80">
                   {draft.displayName}
                 </span>
               )}
               {draft.model && draft.model !== name && (
-                <span className="truncate font-mono text-[10px] text-muted-foreground/80">
+                <span className="truncate font-mono text-[11px] text-muted-foreground/80">
                   id: {draft.model}
                 </span>
               )}
               {draft.protocol && (
-                <span className="font-mono text-[10px] text-muted-foreground/80">
+                <span className="font-mono text-[11px] text-muted-foreground/80">
                   {draft.protocol}
                 </span>
               )}
@@ -294,7 +295,7 @@ export function ModelAccordionRow({
                       : `按名称匹配到预设「${resolvedPreset.preset.name}」`
                   }
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px]",
+                    "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs",
                     presetDiff.length > 0
                       ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
                       : "border-primary/25 bg-primary/10 text-primary",
@@ -380,7 +381,7 @@ export function ModelAccordionRow({
             {unknownCaps.length > 0 && (
               <span
                 title={`透传能力：${unknownCaps.join(", ")}`}
-                className="rounded-md border border-dashed border-border px-1 text-[10px] text-muted-foreground"
+                className="rounded-md border border-dashed border-border px-1 text-xs text-muted-foreground"
               >
                 +{unknownCaps.length}
               </span>
@@ -393,7 +394,7 @@ export function ModelAccordionRow({
               title={`支持档位：${draft.supportEfforts.join(" / ")}${
                 draft.defaultEffort ? `（默认 ${draft.defaultEffort}）` : ""
               }`}
-              className="hidden rounded-md border border-border/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground xl:inline-block"
+              className="hidden rounded-md border border-border/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground xl:inline-block"
             >
               {draft.supportEfforts.join("/")}
             </span>
@@ -413,7 +414,7 @@ export function ModelAccordionRow({
                     : `将 ${trimmedKey} 设为默认模型`
                 }
                 onClick={onSetDefault}
-                className="h-6 px-2 text-[11px] text-muted-foreground hover:text-primary"
+                className="h-6 px-2 text-xs text-muted-foreground hover:text-primary"
               >
                 {settingDefault ? (
                   <Loader2 className="size-3 animate-spin" />
@@ -467,9 +468,9 @@ export function ModelAccordionRow({
           {/* 1. 基础字段 */}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <div>
-              <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>真实模型 ID *</span>
-                <span className="font-mono text-[10px] font-normal opacity-75">
+                <span className="font-mono text-[11px] font-normal opacity-75">
                   model
                 </span>
               </label>
@@ -486,12 +487,12 @@ export function ModelAccordionRow({
             </div>
 
             <div>
-              <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>别名键 *</span>
                 {keyTaken ? (
-                  <span className="text-[10px] text-destructive">键名重复</span>
+                  <span className="text-xs text-destructive">键名重复</span>
                 ) : (
-                  <span className="font-mono text-[10px] font-normal opacity-75">
+                  <span className="text-xs font-normal opacity-75">
                     {isNew ? "models.<key>" : "只读"}
                   </span>
                 )}
@@ -517,9 +518,9 @@ export function ModelAccordionRow({
             </div>
 
             <div>
-              <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>显示名称</span>
-                <span className="font-mono text-[10px] font-normal opacity-75">
+                <span className="font-mono text-[11px] font-normal opacity-75">
                   display_name
                 </span>
               </label>
@@ -534,9 +535,9 @@ export function ModelAccordionRow({
             </div>
 
             <div>
-              <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>协议覆盖</span>
-                <span className="font-mono text-[10px] font-normal opacity-75">
+                <span className="font-mono text-[11px] font-normal opacity-75">
                   protocol
                 </span>
               </label>
@@ -571,9 +572,9 @@ export function ModelAccordionRow({
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <div className="sm:col-span-2">
               <div className="mb-1 flex items-center justify-between gap-2">
-                <label className="text-[11px] font-medium text-muted-foreground">
+                <label className="text-xs font-medium text-muted-foreground">
                   最大上下文 *{" "}
-                  <span className="font-mono text-[10px] font-normal opacity-75">
+                  <span className="font-mono text-[11px] font-normal opacity-75">
                     max_context_size
                   </span>
                 </label>
@@ -591,7 +592,7 @@ export function ModelAccordionRow({
                           })
                         }
                         className={cn(
-                          "rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors",
+                          "rounded px-1.5 py-0.5 font-mono text-[11px] transition-colors",
                           active
                             ? "bg-primary text-primary-foreground"
                             : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
@@ -619,9 +620,9 @@ export function ModelAccordionRow({
             </div>
 
             <div>
-              <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>最大输入</span>
-                <span className="font-mono text-[10px] font-normal opacity-75">
+                <span className="font-mono text-[11px] font-normal opacity-75">
                   max_input_size
                 </span>
               </label>
@@ -637,9 +638,9 @@ export function ModelAccordionRow({
             </div>
 
             <div>
-              <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>最大输出</span>
-                <span className="font-mono text-[10px] font-normal opacity-75">
+                <span className="font-mono text-[11px] font-normal opacity-75">
                   max_output_size
                 </span>
               </label>
@@ -657,9 +658,9 @@ export function ModelAccordionRow({
 
           {/* 3. 模型能力 */}
           <div>
-            <div className="mb-1.5 flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+            <div className="mb-1.5 flex items-center gap-2 text-xs font-medium text-muted-foreground">
               <span>支持能力</span>
-              <span className="font-mono text-[10px] font-normal opacity-75">
+              <span className="font-mono text-[11px] font-normal opacity-75">
                 capabilities
               </span>
             </div>
@@ -709,9 +710,9 @@ export function ModelAccordionRow({
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <div className="sm:col-span-2">
               <div className="mb-1 flex items-center justify-between gap-2">
-                <label className="text-[11px] font-medium text-muted-foreground">
+                <label className="text-xs font-medium text-muted-foreground">
                   思考档位{" "}
-                  <span className="font-mono text-[10px] font-normal opacity-75">
+                  <span className="font-mono text-[11px] font-normal opacity-75">
                     support_efforts
                   </span>
                 </label>
@@ -733,7 +734,7 @@ export function ModelAccordionRow({
                           })
                         }
                         className={cn(
-                          "rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors",
+                          "rounded px-1.5 py-0.5 font-mono text-[11px] transition-colors",
                           active
                             ? "bg-primary text-primary-foreground"
                             : "bg-muted text-muted-foreground hover:text-foreground",
@@ -751,16 +752,16 @@ export function ModelAccordionRow({
                 placeholder="点上方快捷开关或输入后回车/逗号添加，如 low, high, max"
               />
               {customEfforts.length > 0 && (
-                <div className="mt-1 text-[10px] text-muted-foreground">
+                <div className="mt-1 text-xs text-muted-foreground">
                   包含自定义档位：{customEfforts.join(", ")}
                 </div>
               )}
             </div>
 
             <div>
-              <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>默认档位</span>
-                <span className="font-mono text-[10px] font-normal opacity-75">
+                <span className="font-mono text-[11px] font-normal opacity-75">
                   default_effort
                 </span>
               </label>
@@ -775,9 +776,9 @@ export function ModelAccordionRow({
             </div>
 
             <div>
-              <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <label className="mb-1 flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>关闭档位</span>
-                <span className="font-mono text-[10px] font-normal opacity-75">
+                <span className="font-mono text-[11px] font-normal opacity-75">
                   off_effort
                 </span>
               </label>

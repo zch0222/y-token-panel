@@ -327,7 +327,7 @@ export function PresetEditor({
           {!creating && !preset.enabled && (
             <Badge
               variant="outline"
-              className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
+              className="border-amber-500/40 bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
             >
               已停用
             </Badge>
@@ -335,7 +335,7 @@ export function PresetEditor({
           {isDirty && !creating && (
             <Badge
               variant="outline"
-              className="border-amber-500/45 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
+              className="border-amber-500/45 bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
             >
               未保存
             </Badge>
@@ -361,7 +361,7 @@ export function PresetEditor({
           {!creating &&
             (confirmingDelete ? (
               <div className="inline-flex items-center gap-1 rounded-lg border border-destructive/40 bg-destructive/10 px-2 py-0.5">
-                <span className="text-[11px] font-medium text-destructive">
+                <span className="text-xs font-medium text-destructive">
                   删除后不可恢复，手动绑定它的模型将回到自动匹配
                 </span>
                 <Button
@@ -469,7 +469,7 @@ export function PresetEditor({
         <Section
           title="名称匹配规则"
           aside={
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               harness 里选「自动匹配」的模型按这些规则找到这条预设
             </span>
           }
@@ -496,7 +496,7 @@ export function PresetEditor({
               {matchTestModelId !== "" && (
                 <span
                   className={cn(
-                    "inline-flex items-center gap-1 text-[11px]",
+                    "inline-flex items-center gap-1 text-xs",
                     matchResult.ok
                       ? "text-emerald-600 dark:text-emerald-400"
                       : "text-muted-foreground",
@@ -513,7 +513,7 @@ export function PresetEditor({
                 </span>
               )}
             </div>
-            <p className="text-[11px] leading-5 text-muted-foreground">
+            <p className="text-xs leading-5 text-muted-foreground">
               模型 ID 会先归一化再比对：去掉 <code className="font-mono">[1m]</code>、
               <code className="font-mono">:thinking</code> 这类工具链标注，
               去掉 <code className="font-mono">厂商/</code> 命名空间与发布日期
@@ -525,13 +525,13 @@ export function PresetEditor({
         </Section>
 
         {/* Section 3: 上下文与输出 */}
-        <Section title="上下文与输出" aside={<span className="text-[11px] text-muted-foreground">单位：tokens</span>}>
+        <Section title="上下文与输出" aside={<span className="text-xs text-muted-foreground">单位：tokens</span>}>
           <div className="grid gap-3.5 rounded-xl border border-border/75 bg-background/35 p-4 sm:grid-cols-2 xl:grid-cols-4">
             <div className="sm:col-span-2">
               <div className="mb-1 flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <span className="text-xs font-medium text-muted-foreground">
                   最大上下文 <span className="text-destructive">*</span>{" "}
-                  <span className="font-mono text-[10px] font-normal opacity-75">
+                  <span className="font-mono text-[11px] font-normal opacity-75">
                     limits.context
                   </span>
                 </span>
@@ -544,7 +544,7 @@ export function PresetEditor({
                         type="button"
                         onClick={() => setDraft({ ...draft, context: String(quick.value) })}
                         className={cn(
-                          "rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors",
+                          "rounded px-1.5 py-0.5 font-mono text-[11px] transition-colors",
                           active
                             ? "bg-primary text-primary-foreground"
                             : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
@@ -633,9 +633,9 @@ export function PresetEditor({
             <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1.1fr)_minmax(0,1.1fr)]">
               <div className="sm:col-span-2 xl:col-span-1">
                 <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-muted-foreground">
+                  <span className="text-xs font-medium text-muted-foreground">
                     思考档位{" "}
-                    <span className="font-mono text-[10px] font-normal opacity-75">
+                    <span className="font-mono text-[11px] font-normal opacity-75">
                       reasoning.levels
                     </span>
                   </span>
@@ -654,7 +654,7 @@ export function PresetEditor({
                             })
                           }
                           className={cn(
-                            "rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors disabled:opacity-40",
+                            "rounded px-1.5 py-0.5 font-mono text-[11px] transition-colors disabled:opacity-40",
                             active
                               ? "bg-primary text-primary-foreground"
                               : "bg-muted text-muted-foreground hover:text-foreground",
@@ -676,7 +676,7 @@ export function PresetEditor({
                       : "点上方快捷开关，或输入自定义档位后回车"
                   }
                 />
-                <div className="mt-1 text-[10px] text-muted-foreground">
+                <div className="mt-1 text-xs text-muted-foreground">
                   可选；档位的实际取值由各协议决定
                 </div>
               </div>
@@ -743,7 +743,7 @@ export function PresetEditor({
         <Section
           title="接口协议"
           aside={
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               这条模型走哪种上游协议；各 harness 会翻译成自己的叫法
             </span>
           }
@@ -791,7 +791,7 @@ export function PresetEditor({
             <button
               type="button"
               onClick={() => setAdvancedOpen((open) => !open)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               {advancedOpen ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
               {kcodeCapabilityCount + kcodeFieldCount > 0
@@ -805,11 +805,11 @@ export function PresetEditor({
               <div className="flex items-center gap-2 text-xs font-medium text-foreground">
                 <BookMarked className="size-3.5 text-primary" />
                 Kimi Code
-                <span className="font-mono text-[10px] font-normal text-muted-foreground">
+                <span className="font-mono text-[11px] font-normal text-muted-foreground">
                   harness.kcode
                 </span>
               </div>
-              <p className="text-[11px] leading-5 text-muted-foreground">
+              <p className="text-xs leading-5 text-muted-foreground">
                 通用结构表达不了、但要写进 Kimi Code{" "}
                 <code className="font-mono">[models.&lt;alias&gt;]</code> 的内容。
                 归属（provider / model）与凭证不会进入预设库。
@@ -869,7 +869,7 @@ export function PresetEditor({
                   type="button"
                   onClick={() => setBottomTab(tab.value)}
                   className={cn(
-                    "inline-flex h-full items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition-colors",
+                    "inline-flex h-full items-center gap-1 rounded-md px-2.5 text-xs font-medium transition-colors",
                     bottomTab === tab.value
                       ? "bg-primary text-primary-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground",

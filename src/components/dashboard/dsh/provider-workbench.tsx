@@ -548,26 +548,26 @@ export function DshProviderWorkbench({
             {creating ? "新建供应商" : existing.id}
           </h2>
           {!creating && (
-            <Badge variant="secondary" className="font-mono text-[10px]">
+            <Badge variant="secondary" className="font-mono text-[11px]">
               {protocolBadge}
             </Badge>
           )}
           {!creating && existing.catalog && (
             <Badge
               variant="outline"
-              className="gap-1 border-sky-500/35 bg-sky-500/10 text-[10px] text-sky-700 dark:text-sky-300"
+              className="gap-1 border-sky-500/35 bg-sky-500/10 text-xs text-sky-700 dark:text-sky-300"
             >
               <ShieldCheck className="size-3" />
               内置目录路由
             </Badge>
           )}
           {creating && (
-            <Badge variant="secondary" className="text-[10px]">
+            <Badge variant="secondary" className="text-xs">
               {isCatalogCreate ? "内置目录提供商" : "自定义模型 API"}
             </Badge>
           )}
           {isActive && (
-            <Badge className="gap-1 text-[10px]">
+            <Badge className="gap-1 text-xs">
               <Check className="size-3" />
               当前默认供应商
             </Badge>
@@ -575,7 +575,7 @@ export function DshProviderWorkbench({
           {isDirty && !creating && (
             <Badge
               variant="outline"
-              className="border-amber-500/45 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
+              className="border-amber-500/45 bg-amber-500/10 text-xs text-amber-600 dark:text-amber-400"
             >
               未保存
             </Badge>
@@ -611,7 +611,7 @@ export function DshProviderWorkbench({
           {!creating &&
             (confirmingDelete ? (
               <div className="inline-flex items-center gap-1 rounded-lg border border-destructive/40 bg-destructive/10 px-2 py-0.5">
-                <span className="px-1 text-[11px] font-medium text-destructive">
+                <span className="px-1 text-xs font-medium text-destructive">
                   删除 {existing.id} 及其 {existing.models.length} 个显式模型？
                 </span>
                 <Button
@@ -675,7 +675,7 @@ export function DshProviderWorkbench({
               路由与连接
             </h3>
             {!creating && preservedProfileKeys.length > 0 && (
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 未展示的高级字段（{preservedProfileKeys.join("、")}）保存时原样保留
               </span>
             )}
@@ -706,7 +706,7 @@ export function DshProviderWorkbench({
                   </button>
                 ))}
               </div>
-              <p className="text-[11px] leading-5 text-muted-foreground">
+              <p className="text-xs leading-5 text-muted-foreground">
                 {createKind === "custom"
                   ? "中继站、公司网关或自建服务器：声明 Provider ID、基础 URL、API 协议与至少 1 个模型。一个供应商只使用一种协议。"
                   : "选用 DSH 已安装的 pi-ai 目录提供商（如 openai、anthropic、moonshotai）。协议、地址和模型目录默认继承，只需填写凭据；显式填写 api / baseURL / models 会覆盖目录默认。"}
@@ -717,7 +717,7 @@ export function DshProviderWorkbench({
           {isCatalogCreate ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block space-y-1.5">
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <span className="text-xs font-medium text-muted-foreground">
                   Provider ID <span className="text-destructive">*</span>
                 </span>
                 {availableCatalogIds.length > 0 ? (
@@ -749,12 +749,12 @@ export function DshProviderWorkbench({
                     所有内置目录提供商都已在配置中
                   </div>
                 )}
-                <span className="block text-[10px] leading-4 text-muted-foreground">
+                <span className="block text-xs leading-5 text-muted-foreground">
                   目录路由 ID 取自本机 DSH 已安装的 pi-ai 提供商列表。
                 </span>
               </label>
               <label className="block space-y-1.5">
-                <span className="text-[11px] font-medium text-muted-foreground">显示名称（displayName）</span>
+                <span className="text-xs font-medium text-muted-foreground">显示名称（displayName）</span>
                 <input
                   value={draft.displayName}
                   onChange={(event) =>
@@ -763,11 +763,11 @@ export function DshProviderWorkbench({
                   placeholder="留空时沿用路由键"
                   className={fieldInputClass}
                 />
-                <span className="block text-[10px] leading-4 text-muted-foreground">
-                  可选；写入选民与设置页展示的 displayName。
+                <span className="block text-xs leading-5 text-muted-foreground">
+                  可选；写入选择器与设置页展示的 displayName。
                 </span>
               </label>
-              <div className="rounded-lg border border-sky-500/25 bg-sky-500/8 px-3 py-2.5 text-[11px] leading-5 text-muted-foreground sm:col-span-2">
+              <div className="rounded-lg border border-sky-500/25 bg-sky-500/8 px-3 py-2.5 text-xs leading-5 text-muted-foreground sm:col-span-2">
                 <ShieldCheck className="mr-1.5 inline size-3.5 text-sky-600 dark:text-sky-400" />
                 此模式下不会写入 <code className="font-mono">api</code>、
                 <code className="font-mono">baseURL</code> 或{" "}
@@ -779,7 +779,7 @@ export function DshProviderWorkbench({
             <>
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block space-y-1.5">
-                  <span className="text-[11px] font-medium text-muted-foreground">
+                  <span className="text-xs font-medium text-muted-foreground">
                     Provider ID（providers 字典键）{" "}
                     {creating && <span className="text-destructive">*</span>}
                   </span>
@@ -800,14 +800,14 @@ export function DshProviderWorkbench({
                       <Lock className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground/60" />
                     )}
                   </div>
-                  <span className="block text-[10px] leading-4 text-muted-foreground">
+                  <span className="block text-xs leading-5 text-muted-foreground">
                     {creating
                       ? "DSH 路由键即请求/会话/凭据使用的 Provider ID，创建后不可改名；小写字母、数字、连字符，以字母开头。"
                       : "Provider ID 是设置键、请求与会话引用的路由名，创建后固定不可改名。"}
                   </span>
                 </label>
                 <label className="block space-y-1.5">
-                  <span className="text-[11px] font-medium text-muted-foreground">显示名称（displayName）</span>
+                  <span className="text-xs font-medium text-muted-foreground">显示名称（displayName）</span>
                   <input
                     value={draft.displayName}
                     onChange={(event) =>
@@ -816,7 +816,7 @@ export function DshProviderWorkbench({
                     placeholder="可选，留空不写该字段"
                     className={fieldInputClass}
                   />
-                  <span className="block text-[10px] leading-4 text-muted-foreground">
+                  <span className="block text-xs leading-5 text-muted-foreground">
                     可选；不写入 / 删除该字段时由 DSH 回退为路由键。
                   </span>
                 </label>
@@ -824,7 +824,7 @@ export function DshProviderWorkbench({
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block space-y-1.5">
-                  <span className="text-[11px] font-medium text-muted-foreground">
+                  <span className="text-xs font-medium text-muted-foreground">
                     API 协议（api）
                   </span>
                   <Select
@@ -850,21 +850,21 @@ export function DshProviderWorkbench({
                       {DSH_PI_AI_PROTOCOLS.map((protocol) => (
                         <SelectItem key={protocol} value={protocol}>
                           {DSH_PROTOCOL_LABELS[protocol]}
-                          <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
+                          <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">
                             {protocol}
                           </span>
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
-                  <span className="block text-[10px] leading-4 text-muted-foreground">
+                  <span className="block text-xs leading-5 text-muted-foreground">
                     {isCatalogRoute
                       ? "内置目录路由可留空沿用目录协议；显式选择会覆盖整条路由的协议（用于把目录模型指向网关）。"
                       : "自定义路由必须选择端点实际使用的协议；选择错误会导致请求被网关拒绝。"}
                   </span>
                 </label>
                 <label className="block space-y-1.5">
-                  <span className="text-[11px] font-medium text-muted-foreground">
+                  <span className="text-xs font-medium text-muted-foreground">
                     Base URL（baseURL）{" "}
                     {!isCatalogRoute && <span className="text-destructive">*</span>}
                   </span>
@@ -882,7 +882,7 @@ export function DshProviderWorkbench({
                     spellCheck={false}
                     className={cn(fieldInputClass, "font-mono text-xs")}
                   />
-                  <span className="block text-[10px] leading-4 text-muted-foreground">
+                  <span className="block text-xs leading-5 text-muted-foreground">
                     {isCatalogRoute
                       ? "不写 baseURL 时沿用 DSH 内置目录/环境变量解析出的端点；填写则覆盖。"
                       : draft.api === "google-generative-ai"
@@ -899,14 +899,14 @@ export function DshProviderWorkbench({
             <div className="flex flex-wrap items-center gap-2">
               <KeyRound className="size-4 text-primary" />
               <span className="text-xs font-semibold text-foreground">API 凭据</span>
-              <span className="text-[10px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 配置只保存引用，密钥字面量只进 $DSH_HOME/.credentials.yaml
               </span>
             </div>
 
             <div className="grid gap-3 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
               <label className="block space-y-1.5">
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <span className="text-xs font-medium text-muted-foreground">
                   凭据引用（apiKeyEnv）
                 </span>
                 <input
@@ -928,14 +928,14 @@ export function DshProviderWorkbench({
                   autoComplete="off"
                   className={cn(fieldInputClass, "font-mono text-xs")}
                 />
-                <span className="block text-[10px] leading-4 text-muted-foreground">
+                <span className="block text-xs leading-5 text-muted-foreground">
                   POSIX 环境变量名（字母/下划线开头，仅字母数字下划线）。留空时：内置目录路由走提供商原生认证；输入新密钥时自动写入{" "}
                   <code className="font-mono">{activeCredentialRef}</code>。
                 </span>
               </label>
 
               <div className="space-y-1.5">
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <span className="text-xs font-medium text-muted-foreground">
                   API 密钥（只写，保存后不再回显明文）
                 </span>
                 <div className="relative">
@@ -980,7 +980,7 @@ export function DshProviderWorkbench({
                   )}
                 </div>
                 {apiKeyFailure !== undefined && (
-                  <span className="block text-[10px] leading-4 text-destructive">
+                  <span className="block text-xs leading-5 text-destructive">
                     {apiKeyFailure === "blank"
                       ? "密钥不能只包含空白字符。"
                       : "只能输入可打印 ASCII 字符（不含空格）；不能粘贴整行 NAME=value 或带引号的文本。"}
@@ -989,7 +989,7 @@ export function DshProviderWorkbench({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-xs">
               <div className="min-w-0 space-y-1">
                 {draft.apiKey.length > 0 ? (
                   <div className="flex items-center gap-1.5 text-sky-700 dark:text-sky-300">
@@ -1016,10 +1016,10 @@ export function DshProviderWorkbench({
                       <span className="size-1.5 rounded-full bg-emerald-500" />
                       凭据库已保存
                     </span>
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                       refs.{existing.credential.ref}
                     </code>
-                    <span className="font-mono text-[10px]">
+                    <span className="font-mono text-[11px]">
                       {existing.credential.masked ?? "••••••••"}
                     </span>
                   </div>
@@ -1088,13 +1088,13 @@ export function DshProviderWorkbench({
               <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                 模型
               </h3>
-              <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[10px]">
+              <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[11px]">
                 {models.length}
               </Badge>
               {!creating && existing.hasExplicitModels && (
                 <Badge
                   variant="outline"
-                  className="h-4 border-sky-500/35 bg-sky-500/10 px-1.5 text-[10px] text-sky-700 dark:text-sky-300"
+                  className="h-5 border-sky-500/35 bg-sky-500/10 px-1.5 text-xs text-sky-700 dark:text-sky-300"
                 >
                   显式列表 · 替换内置目录
                 </Badge>
@@ -1164,7 +1164,7 @@ export function DshProviderWorkbench({
                   <div className="text-xs font-medium text-foreground">
                     沿用 DSH 已安装目录的模型列表
                   </div>
-                  <p className="mx-auto mt-1 max-w-2xl text-[11px] leading-5 text-muted-foreground">
+                  <p className="mx-auto mt-1 max-w-2xl text-xs leading-5 text-muted-foreground">
                     未声明 <code className="font-mono">models</code>：不写该字段，DSH
                     按内置目录提供协议、端点与模型。显式声明 models
                     会整体替换该路由的内置目录；只修正个别内置模型应使用 DSH 配置里的{" "}
@@ -1174,7 +1174,7 @@ export function DshProviderWorkbench({
               ) : (
                 <>
                   <div className="text-xs font-medium text-foreground">还没有模型</div>
-                  <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
                     自定义模型 API 至少需要 1 个模型；点击「添加模型」填写模型 ID 与可选容量。
                   </p>
                 </>
@@ -1183,7 +1183,7 @@ export function DshProviderWorkbench({
           ) : (
             <>
               {isCatalogRoute && (
-                <div className="flex items-start gap-2 rounded-lg border border-sky-500/25 bg-sky-500/8 px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">
+                <div className="flex items-start gap-2 rounded-lg border border-sky-500/25 bg-sky-500/8 px-3 py-2.5 text-xs leading-5 text-muted-foreground">
                   <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                   <span>
                     {!creating && existing.catalog && existing.hasExplicitModels

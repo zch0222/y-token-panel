@@ -160,13 +160,13 @@ export function RawConfigPanel({
           {open ? (
             <Badge
               variant="outline"
-              className="h-4 shrink-0 gap-1 border-emerald-500/40 bg-emerald-500/10 px-1.5 text-[10px] text-emerald-600 dark:text-emerald-400"
+              className="h-5 shrink-0 gap-1 border-emerald-500/40 bg-emerald-500/10 px-1.5 text-xs text-emerald-600 dark:text-emerald-400"
             >
               <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
               实时
             </Badge>
           ) : (
-            <span className="hidden truncate text-[11px] text-muted-foreground sm:inline">
+            <span className="hidden truncate text-xs text-muted-foreground sm:inline">
               展开实时查看磁盘原文
             </span>
           )}
@@ -174,7 +174,7 @@ export function RawConfigPanel({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {open && data?.mtimeMs !== undefined && (
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               文件更新于 {formatClock(data.mtimeMs)}
             </span>
           )}
@@ -218,13 +218,13 @@ export function RawConfigPanel({
       {open && (
         <div className="border-t border-border/70">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-4 py-2">
-            <div className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
               <span className="truncate font-mono">
                 {data?.path ?? path ?? fileName}
               </span>
             </div>
             {data?.exists === true && (
-              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <span className="shrink-0 text-xs text-muted-foreground">
                 {lineCount} 行 · {formatBytes(data.size ?? 0)}
               </span>
             )}

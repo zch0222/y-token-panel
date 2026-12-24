@@ -572,6 +572,37 @@ describe("UsageDashboardController", () => {
     controller.stop();
   });
 
+  it("网络 TypeError 转为中文断连提示，非 TypeError 保留原始报错", async () => {
+    const env = createEnvironment();
+    let failure: Error | null = null;
+    const controller = new UsageDashboardController({
+      fetchView: async () => {
+        if (failure) throw failure;
+        return viewPayload(1);
+      },
+      fetchRecords: async () => recordsPayload(0),
+      syncUsage: async () => syncPayload(1),
+      environment: env.environment,
+      minuteInvalidationMs: Number.MAX_SAFE_INTEGER,
+    });
+    controller.start();
+    await flushPromises();
+    const good = controller.getState().view.data;
+
+    failure = new TypeError("Failed to fetch");
+    controller.setFilters(SEVEN_DAYS);
+    await flushPromises();
+    expect(controller.getState().view.error).toBe("连不上本地服务，请确认 Y Token 仍在运行");
+    expect(controller.getState().view.data).toBe(good);
+
+    failure = new Error("HTTP 500");
+    controller.setFilters({ ...SEVEN_DAYS, range: "30d" });
+    await flushPromises();
+    await flushPromises();
+    expect(controller.getState().view.error).toBe("HTTP 500");
+    controller.stop();
+  });
+
   it("手动同步展示 syncing 状态；同步失败保留数据并可重试", async () => {
     const env = createEnvironment();
     const pending = deferred<UsageSyncResult>();

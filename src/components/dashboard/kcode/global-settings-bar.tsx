@@ -150,7 +150,7 @@ export function GlobalSettingsBar({ view, onChanged }: GlobalSettingsBarProps) {
             <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               <Sparkles className="size-3.5 text-primary" />
               默认模型
-              <span className="font-mono text-[10px] font-normal text-muted-foreground">
+              <span className="font-mono text-[11px] font-normal text-muted-foreground">
                 default_model
               </span>
             </label>
@@ -180,7 +180,7 @@ export function GlobalSettingsBar({ view, onChanged }: GlobalSettingsBarProps) {
                 if (entries.length === 0) return null;
                 return (
                   <SelectGroup key={provider.id}>
-                    <SelectLabel className="font-mono text-[10px]">
+                    <SelectLabel className="font-mono text-[11px]">
                       {provider.id}
                     </SelectLabel>
                     {entries.map(([alias, node]) => {
@@ -189,7 +189,7 @@ export function GlobalSettingsBar({ view, onChanged }: GlobalSettingsBarProps) {
                         <SelectItem key={alias} value={alias}>
                           <span className="font-mono text-xs">{alias}</span>
                           {label && label !== alias && (
-                            <span className="truncate text-[11px] text-muted-foreground">
+                            <span className="truncate text-xs text-muted-foreground">
                               {label}
                             </span>
                           )}
@@ -209,12 +209,12 @@ export function GlobalSettingsBar({ view, onChanged }: GlobalSettingsBarProps) {
             <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               <Brain className="size-3.5 text-primary" />
               思考模式
-              <span className="font-mono text-[10px] font-normal text-muted-foreground">
+              <span className="font-mono text-[11px] font-normal text-muted-foreground">
                 [thinking]
               </span>
             </label>
             {forcedEffort !== "" && (
-              <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+              <Badge variant="outline" className="h-5 px-1.5 text-xs">
                 强制 {forcedEffort}
               </Badge>
             )}
@@ -314,14 +314,14 @@ export function GlobalSettingsBar({ view, onChanged }: GlobalSettingsBarProps) {
             <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               <Layers className="size-3.5 text-primary" />
               子代理模型
-              <span className="font-mono text-[10px] font-normal text-muted-foreground">
+              <span className="font-mono text-[11px] font-normal text-muted-foreground">
                 [secondary_model]
               </span>
             </label>
             <button
               type="button"
               onClick={() => setPoolOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <span>
                 模型池{secondaryKeys.length > 0 ? ` (${secondaryKeys.length})` : ""}
@@ -492,7 +492,7 @@ export function GlobalSettingsBar({ view, onChanged }: GlobalSettingsBarProps) {
                     {selected && <Check className="size-3 text-primary" />}
                     <span className="font-mono text-[11px]">{item.alias}</span>
                     {isSecondaryDefault && (
-                      <span className="rounded bg-primary/20 px-1 text-[10px] font-medium text-primary">
+                      <span className="rounded bg-primary/20 px-1 text-xs font-medium text-primary">
                         默认
                       </span>
                     )}

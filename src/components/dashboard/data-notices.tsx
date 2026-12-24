@@ -113,7 +113,7 @@ export function DataNotices({
 
   return (
     <>
-      {syncError && <ErrorNotice message={syncError} suffix="请检查本地数据目录" onRetry={onRetry} />}
+      {syncError && <ErrorNotice message={syncError} suffix={syncError.startsWith("连不上本地服务") ? "当前显示的是上一次的数据" : "请检查本地数据目录"} onRetry={onRetry} />}
       {viewError && <ErrorNotice message={viewError} suffix="已保留上一份可用数据" onRetry={onRetry} />}
       {recordsError && routeView === "logs" && <ErrorNotice message={recordsError} suffix="请求日志可能不是最新数据" onRetry={onRetry} />}
       {statsError && routeView === "tokens" && tokensTab === "calendar" && <ErrorNotice message={statsError} suffix="日历可能不是最新数据" onRetry={onRetry} />}
