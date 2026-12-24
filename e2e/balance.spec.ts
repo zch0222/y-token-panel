@@ -51,14 +51,24 @@ test("供应商新增支持 Enter 提交，编辑保留凭据，删除需要确�
     }
     if (url.pathname === "/api/balance/query" && request.method() === "POST") {
       queryCount += 1;
+      const now = Date.now();
+      const result = {
+        success: true,
+        data: [{ remaining: 88, unit: "USD", isValid: true }],
+        error: null,
+        errorKind: null,
+      };
       return json({
         status: "fetched",
-        fetchedAt: Date.now(),
-        result: {
-          success: true,
-          data: [{ remaining: 88, unit: "USD", isValid: true }],
-          error: null,
-          errorKind: null,
+        fetchedAt: now,
+        result,
+        entry: {
+          lastResult: result,
+          lastFetchedAt: now,
+          lastSuccess: { data: result.data, fetchedAt: now },
+          nextEligibleAt: now + 5_000,
+          cooldownUntil: 0,
+          cooldownReason: null,
         },
       });
     }
@@ -113,6 +123,14 @@ test("余额防连点不显示失败红叉，秒级倒计时结束后自动消�
     error: null,
     errorKind: null,
   };
+  const baseEntry = {
+    lastResult: result,
+    lastFetchedAt: Date.now(),
+    lastSuccess: { data: result.data, fetchedAt: Date.now() },
+    nextEligibleAt: Date.now() + 5_000,
+    cooldownUntil: 0,
+    cooldownReason: null,
+  };
   await page.route("**/api/balance/**", (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -125,13 +143,17 @@ test("余额防连点不显示失败红叉，秒级倒计时结束后自动消�
     if (url.pathname === "/api/balance/query") {
       queryCount += 1;
       const throttled = queryCount > 1;
+      const now = Date.now();
       return route.fulfill({
         contentType: "application/json",
         body: JSON.stringify({
           status: throttled ? "throttled" : "fetched",
-          fetchedAt: Date.now(),
+          fetchedAt: baseEntry.lastFetchedAt,
           result,
-          waitMs: throttled ? 5_000 : undefined,
+          entry: throttled
+            ? { ...baseEntry, nextEligibleAt: now + 3_000 }
+            : { ...baseEntry, lastFetchedAt: now, nextEligibleAt: now + 5_000, lastSuccess: { data: result.data, fetchedAt: now } },
+          waitMs: throttled ? 3_000 : undefined,
         }),
       });
     }
@@ -143,11 +165,71 @@ test("余额防连点不显示失败红叉，秒级倒计时结束后自动消�
   const refresh = page.getByRole("button", { name: "刷新余额" });
   await refresh.click();
   await expect(page.getByText("88", { exact: true })).toBeVisible();
-  await expect(refresh).toBeEnabled();
-  await refresh.click();
   await expect(page.getByText(/\ds 后可刷新/)).toBeVisible();
-  await expect(refresh).toBeEnabled();
+  await expect(refresh).toBeDisabled();
   await page.waitForTimeout(700);
   await expect(refresh.locator(".text-red-400")).toHaveCount(0);
-  await expect(page.getByText(/\ds 后可刷新/)).toHaveCount(0, { timeout: 7_000 });
+  await page.waitForTimeout(5_000);
+  await expect(page.getByText(/\ds 后可刷新/)).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
 });
+
+test("余额查询遇到 429 保留上次成功值并显示限流冷却", async ({ page }) => {
+  await mockUsageApi(page);
+  let entry: Record<string, unknown> = {
+    lastResult: null,
+    lastFetchedAt: 0,
+    lastSuccess: null,
+    nextEligibleAt: 0,
+    cooldownUntil: 0,
+    cooldownReason: null,
+  };
+  await page.route("**/api/balance/**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/balance/providers") {
+      return route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ providers: [providerView()], cache: {}, storePath: "/tmp/e2e-balance.json" }),
+      });
+    }
+    if (url.pathname === "/api/balance/query") {
+      const now = Date.now();
+      if (!entry.lastSuccess) {
+        const ok = { success: true, data: [{ remaining: 42, unit: "USD", isValid: true }], error: null, errorKind: null };
+        entry = {
+          lastResult: ok,
+          lastFetchedAt: now,
+          lastSuccess: { data: ok.data, fetchedAt: now },
+          nextEligibleAt: now - 1_000,
+          cooldownUntil: 0,
+          cooldownReason: null,
+        };
+        return route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "fetched", fetchedAt: now, result: ok, entry }) });
+      }
+      const fail = { success: false, data: null, error: "API error (HTTP 429): too many requests", errorKind: "transient" };
+      entry = {
+        ...entry,
+        lastResult: fail,
+        lastFetchedAt: now,
+        nextEligibleAt: now + 5_000,
+        cooldownUntil: now + 293_000,
+        cooldownReason: "供应商限流（HTTP 429），已暂停查询",
+      };
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "fetched", fetchedAt: now, result: fail, entry }) });
+    }
+    return route.fulfill({ status: 404, body: "Not found" });
+  });
+
+  await page.goto("/");
+  await openBalance(page);
+  const refresh = page.getByRole("button", { name: "刷新余额" });
+  await refresh.click();
+  await expect(page.getByText("42", { exact: true })).toBeVisible();
+  await refresh.click();
+  await expect(page.getByText("供应商限流（HTTP 429），已暂停查询")).toBeVisible();
+  await expect(page.getByText(/冷却中，4 分 \d+ 秒后可刷新/)).toBeVisible();
+  await expect(page.getByText(/查询（展示上次成功值）/)).toBeVisible();
+  await expect(page.getByText("42", { exact: true })).toBeVisible();
+  await expect(refresh).toBeDisabled();
+});
+

@@ -87,6 +87,7 @@ interface QueryOutcomeResponse {
   status: "fetched" | "throttled" | "cooldown";
   fetchedAt: number;
   result: BalanceResultView | null;
+  entry: BalanceCacheEntry;
   waitMs?: number;
   reason?: string | null;
 }
@@ -191,12 +192,18 @@ function BalanceDataRows({ rows, now }: { rows: BalanceData[]; now: number }) {
   );
 }
 
+function formatCooldownRemaining(ms: number): string {
+  const totalSeconds = Math.max(1, Math.ceil(ms / 1_000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`;
+}
+
 function ProviderCard({
   provider,
   entry,
   refreshing,
   feedback,
-  throttleRemainMs,
   now,
   onRefresh,
   onEdit,
@@ -206,7 +213,6 @@ function ProviderCard({
   entry: BalanceCacheEntry | undefined;
   refreshing: boolean;
   feedback: "ok" | "fail" | null;
-  throttleRemainMs: number;
   now: number;
   onRefresh: () => void;
   onEdit: () => void;
@@ -220,6 +226,8 @@ function ProviderCard({
   const rows = lastResult?.data ?? entry?.lastSuccess?.data ?? null;
   const fromSnapshot = failed && entry?.lastSuccess !== null && entry?.lastSuccess !== undefined;
   const cooldownActive = (entry?.cooldownUntil ?? 0) > now;
+  const throttleRemainMs = Math.max(0, (entry?.nextEligibleAt ?? 0) - now);
+  const refreshDisabled = refreshing || cooldownActive || throttleRemainMs > 0;
 
   return (
     <div className="panel flex flex-col p-4">
@@ -236,7 +244,8 @@ function ProviderCard({
             variant="ghost"
             size="icon-sm"
             aria-label="刷新余额"
-            disabled={refreshing}
+            disabled={refreshDisabled}
+            title={cooldownActive ? entry?.cooldownReason ?? "冷却中，暂不能刷新" : throttleRemainMs > 0 ? `${Math.ceil(throttleRemainMs / 1000)}s 后可刷新` : undefined}
             onClick={onRefresh}
             className="text-muted-foreground hover:text-foreground"
           >
@@ -308,7 +317,9 @@ function ProviderCard({
                 <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
               )}
               <span className="min-w-0 break-all">
-                {transient ? "网络波动或服务暂不可用，已暂停查询避免触发风控" : lastResult.error}
+                {transient
+                  ? (cooldownActive ? entry?.cooldownReason : null) || lastResult.error || "网络波动或服务暂不可用，已暂停查询避免触发风控"
+                  : lastResult.error}
               </span>
             </div>
             {keyInvalid && lastResult.data?.some((row) => row.invalidMessage) && (
@@ -334,10 +345,10 @@ function ProviderCard({
           {entry?.lastFetchedAt ? `${formatRelativeTime(entry.lastFetchedAt, now)}查询` : "未查询"}
           {fromSnapshot && "（展示上次成功值）"}
         </span>
-        {cooldownActive ? (
-          <span className="inline-flex items-center gap-1 text-amber-500" title={entry?.cooldownReason ?? undefined}>
+        {cooldownActive && entry ? (
+          <span className="inline-flex items-center gap-1 tabular-nums text-amber-500" title={entry.cooldownReason ?? undefined}>
             <Clock className="size-3" />
-            冷却中
+            冷却中，{formatCooldownRemaining(entry.cooldownUntil - now)}后可刷新
           </span>
         ) : throttleRemainMs > 0 ? (
           <span className="tabular-nums" title="服务端限流：两次真实查询至少间隔 5 秒（防连点）">
@@ -880,8 +891,6 @@ export function BalanceView() {
   const [editing, setEditing] = useState<BalanceProviderView | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<BalanceProviderView | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  // id → 下一次允许真实外呼的时间戳（由服务端响应推算，仅用于展示）。
-  const [throttleUntil, setThrottleUntil] = useState<Record<string, number>>({});
   const refreshingAllRef = useRef(false);
 
   const loadProviders = useCallback(async () => {
@@ -911,32 +920,9 @@ export function BalanceView() {
   }, []);
 
   const applyOutcome = useCallback((id: string, outcome: QueryOutcomeResponse) => {
-    setCache((previous) => {
-      const entry: BalanceCacheEntry = previous[id] ?? {
-        lastResult: null,
-        lastFetchedAt: 0,
-        lastSuccess: null,
-        nextEligibleAt: 0,
-        cooldownUntil: 0,
-        cooldownReason: null,
-      };
-      return {
-        ...previous,
-        [id]: {
-          ...entry,
-          lastResult: outcome.result ?? entry.lastResult,
-          lastFetchedAt: outcome.fetchedAt || entry.lastFetchedAt,
-        },
-      };
-    });
-    const remain =
-      outcome.status === "fetched"
-        ? MIN_QUERY_INTERVAL_MS - (Date.now() - outcome.fetchedAt)
-        : (outcome.waitMs ?? 0);
-    setThrottleUntil((previous) => ({
-      ...previous,
-      [id]: Date.now() + Math.max(0, remain),
-    }));
+    if (outcome.entry) {
+      setCache((previous) => ({ ...previous, [id]: outcome.entry }));
+    }
     // 限流 / 冷却是正常跳过，不应展示为查询失败。
     return outcome.status === "fetched" ? (outcome.result?.success ?? false) : null;
   }, []);
@@ -1176,7 +1162,6 @@ export function BalanceView() {
               entry={cache[provider.id]}
               refreshing={refreshingIds.has(provider.id)}
               feedback={feedbacks[provider.id] ?? null}
-              throttleRemainMs={(throttleUntil[provider.id] ?? 0) - now}
               now={now}
               onRefresh={() => void refreshOne(provider.id)}
               onEdit={() => openEdit(provider)}

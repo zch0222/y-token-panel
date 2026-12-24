@@ -205,10 +205,15 @@ describe("queryBalance 限流与防风控", () => {
     const state = await listBalanceState();
     expect(state.cache[id].cooldownUntil).toBeGreaterThan(Date.now());
     expect(state.cache[id].lastSuccess?.data[0].remaining).toBe(66.6); // keep-last-good
+    expect(outcome.entry).toEqual(state.cache[id]);
+    expect(outcome.entry.cooldownReason).toContain("429");
+    expect(outcome.entry.lastSuccess?.data[0].remaining).toBe(66.6);
 
     // 冷却期内再查：直接返回缓存，不外呼。
     const blocked = await queryBalance(id, { fetchImpl: limitedMock as unknown as typeof fetch });
     expect(blocked.status).toBe("cooldown");
+    expect(blocked.entry.cooldownUntil).toBe(outcome.entry.cooldownUntil);
+    expect(blocked.entry.lastSuccess?.data[0].remaining).toBe(66.6);
     expect(limitedMock).toHaveBeenCalledTimes(1);
 
     // 冷却 + 最小间隔都结束后恢复查询。

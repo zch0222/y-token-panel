@@ -49,6 +49,8 @@ export interface BalanceQueryOutcome {
   status: "fetched" | "throttled" | "cooldown";
   fetchedAt: number;
   result: BalanceResult | null;
+  /** 服务端持久化的完整缓存条目（含 lastSuccess、cooldownUntil、nextEligibleAt）。 */
+  entry: BalanceCacheEntry;
   /** throttled / cooldown 时还需等多久才允许真实外呼。 */
   waitMs?: number;
   reason?: string | null;
@@ -333,10 +335,13 @@ async function executeQuery(
   const store = await readStore();
   const config = store.providers.find((provider) => provider.id === id);
   if (!config) {
+    const fetchedAt = Date.now();
+    const result: BalanceResult = { success: false, data: null, error: "供应商不存在", errorKind: "deterministic" };
     return {
       status: "fetched",
-      fetchedAt: Date.now(),
-      result: { success: false, data: null, error: "供应商不存在", errorKind: "deterministic" },
+      fetchedAt,
+      result,
+      entry: { ...freshCacheEntry(), lastResult: result, lastFetchedAt: fetchedAt },
     };
   }
   const entry = store.cache[id] ?? freshCacheEntry();
@@ -346,6 +351,7 @@ async function executeQuery(
       status: decision.action === "skip-cooldown" ? "cooldown" : "throttled",
       fetchedAt: entry.lastFetchedAt,
       result: entry.lastResult,
+      entry,
       waitMs: decision.waitMs,
       reason: decision.action === "skip-cooldown" ? decision.reason : null,
     };
@@ -371,6 +377,7 @@ async function executeQuery(
 
   const finishedAt = Date.now();
   const cooldown = cooldownFor(result, finishedAt);
+  let updatedEntry: BalanceCacheEntry | undefined;
 
   await mutate((current) => {
     // 外呼期间供应商可能已被删除，不再写入孤儿缓存。
@@ -391,7 +398,8 @@ async function executeQuery(
       target.lastSuccess = { data: snapshotData, fetchedAt: finishedAt };
     }
     current.cache[id] = target;
+    updatedEntry = { ...target };
   });
 
-  return { status: "fetched", fetchedAt: finishedAt, result };
+  return { status: "fetched", fetchedAt: finishedAt, result, entry: updatedEntry ?? entry };
 }
