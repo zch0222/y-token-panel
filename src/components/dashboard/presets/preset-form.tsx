@@ -165,7 +165,7 @@ export function TagInput({
           {!disabled && (
             <button
               type="button"
-              aria-label={`移除规则 ${value}`}
+              aria-label={`移除 ${value}`}
               onClick={() => onChange(values.filter((_, i) => i !== index))}
               className="rounded p-0.5 text-muted-foreground hover:text-destructive"
             >

@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { ModelPresetSection } from "@/components/dashboard/kcode/model-preset-section";
+import { TagInput } from "@/components/dashboard/presets/preset-form";
 import {
   COMMON_EFFORTS,
   CONTEXT_PRESETS,
@@ -744,19 +745,10 @@ export function ModelAccordionRow({
                   })}
                 </div>
               </div>
-              <input
-                value={draft.supportEfforts.join(", ")}
-                onChange={(event) =>
-                  onChange({
-                    ...draft,
-                    supportEfforts: event.target.value
-                      .split(",")
-                      .map((item) => item.trim())
-                      .filter(Boolean),
-                  })
-                }
-                placeholder="点上方快捷开关或输入逗号分隔，如 low, high, max"
-                className={cn(fieldInputClass, "font-mono text-xs")}
+              <TagInput
+                values={draft.supportEfforts}
+                onChange={(supportEfforts) => onChange({ ...draft, supportEfforts })}
+                placeholder="点上方快捷开关或输入后回车/逗号添加，如 low, high, max"
               />
               {customEfforts.length > 0 && (
                 <div className="mt-1 text-[10px] text-muted-foreground">
