@@ -596,10 +596,12 @@ export function getTrendGranularity(
   return "day";
 }
 
-/** 进入自定义时间段的默认窗口：今天 00:00 ～ 今天 23:00。 */
+/** 进入自定义时间段的默认窗口：今天 00:00:00.000 ～ 今天 23:59:59.999。 */
 export function defaultCustomRange(now = new Date()): { start: number; end: number } {
-  const day = startOfDay(now).getTime();
-  return { start: day, end: day + 23 * HOUR_MS };
+  const day = startOfDay(now);
+  const end = new Date(day.getTime());
+  end.setHours(23, 59, 59, 999);
+  return { start: day.getTime(), end: end.getTime() };
 }
 
 /** 筛选触发器显示的自定义时间段文案：同天 “11-15 10:00–11:30”，跨天带各自日期。 */

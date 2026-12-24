@@ -270,7 +270,7 @@ describe("自定义时间段", () => {
   it("defaultCustomRange 与 formatCustomRangeLabel", () => {
     const range = defaultCustomRange(new Date(2026, 10, 8, 15, 30));
     expect(range.start).toBe(new Date(2026, 10, 8, 0, 0).getTime());
-    expect(range.end).toBe(new Date(2026, 10, 8, 23, 0).getTime());
+    expect(range.end).toBe(new Date(2026, 10, 8, 23, 59, 59, 999).getTime());
     expect(
       formatCustomRangeLabel(new Date(2026, 10, 15, 10, 5).getTime(), new Date(2026, 10, 15, 11, 30).getTime()),
     ).toBe("11-15 10:05–11:30");

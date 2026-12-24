@@ -16,7 +16,8 @@ type Precision = "hour" | "minute";
 
 interface CustomRangePickerProps {
   value: { start: number; end: number };
-  onApply: (range: { start: number; end: number }) => void;
+  onChange?: (range: { start: number; end: number } | null) => void;
+  onApply?: (range: { start: number; end: number }) => void;
   onCancel?: () => void;
   className?: string;
 }
@@ -74,23 +75,40 @@ function draftToTimestamp(day: string, hour: number, minute: number, end: boolea
   return parsed.getTime();
 }
 
-export function CustomRangePicker({ value, onApply, onCancel, className }: CustomRangePickerProps) {
+function rangeFromDraft(draft: DraftRange, precision: Precision): { start: number; end: number } | null {
+  const start = draftToTimestamp(draft.startDay, draft.startHour, draft.startMinute, false);
+  const endMinute = precision === "hour" ? 59 : draft.endMinute;
+  const end = draftToTimestamp(draft.endDay, draft.endHour, endMinute, true);
+  if (start === null || end === null || start >= end) return null;
+  return { start, end };
+}
+
+export function CustomRangePicker({ value, onChange, onApply, onCancel, className }: CustomRangePickerProps) {
   const [draft, setDraft] = useState<DraftRange>(() => draftFromRange(value));
-  const [precision, setPrecision] = useState<Precision>(() =>
-    value !== null && (new Date(value.start).getMinutes() !== 0 || new Date(value.end).getMinutes() !== 0)
-      ? "minute"
-      : "hour",
-  );
+  const [precision, setPrecision] = useState<Precision>(() => {
+    const startMinute = new Date(value.start).getMinutes();
+    const endMinute = new Date(value.end).getMinutes();
+    return startMinute !== 0 || (endMinute !== 0 && endMinute !== 59) ? "minute" : "hour";
+  });
 
   const start = draftToTimestamp(draft.startDay, draft.startHour, draft.startMinute, false);
-  const end = draftToTimestamp(draft.endDay, draft.endHour, draft.endMinute, true);
+  const end = draftToTimestamp(draft.endDay, draft.endHour, precision === "hour" ? 59 : draft.endMinute, true);
   const missingDate = start === null || end === null;
   const invalidSpan = !missingDate && start !== null && end !== null && start >= end;
+
+  const updateDraft = (next: DraftRange, nextPrecision: Precision = precision) => {
+    setDraft(next);
+    onChange?.(rangeFromDraft(next, nextPrecision));
+  };
 
   const changePrecision = (next: Precision) => {
     setPrecision(next);
     if (next === "hour") {
-      setDraft((previous) => ({ ...previous, startMinute: 0, endMinute: 0 }));
+      const nextDraft = { ...draft, startMinute: 0, endMinute: 0 };
+      setDraft(nextDraft);
+      onChange?.(rangeFromDraft(nextDraft, next));
+    } else {
+      onChange?.(rangeFromDraft(draft, next));
     }
   };
 
@@ -136,10 +154,10 @@ export function CustomRangePicker({ value, onApply, onCancel, className }: Custo
               type="date"
               aria-label={side === "start" ? "开始日期" : "结束日期"}
               value={side === "start" ? draft.startDay : draft.endDay}
-              onChange={(event) => setDraft((previous) => ({
-                ...previous,
+              onChange={(event) => updateDraft({
+                ...draft,
                 [side === "start" ? "startDay" : "endDay"]: event.target.value,
-              }))}
+              })}
               className="h-9 w-full rounded-lg border border-border bg-card px-2.5 text-xs outline-none focus-visible:border-ring"
             />
             <div className="flex gap-2">
@@ -147,20 +165,20 @@ export function CustomRangePicker({ value, onApply, onCancel, className }: Custo
                 side === "start" ? "开始小时" : "结束小时",
                 side === "start" ? draft.startHour : draft.endHour,
                 HOURS,
-                (hour) => setDraft((previous) => ({
-                  ...previous,
+                (hour) => updateDraft({
+                  ...draft,
                   [side === "start" ? "startHour" : "endHour"]: hour,
-                })),
+                }),
                 "时",
               )}
               {precision === "minute" && timeSelect(
                 side === "start" ? "开始分钟" : "结束分钟",
                 side === "start" ? draft.startMinute : draft.endMinute,
                 MINUTES,
-                (minute) => setDraft((previous) => ({
-                  ...previous,
+                (minute) => updateDraft({
+                  ...draft,
                   [side === "start" ? "startMinute" : "endMinute"]: minute,
-                })),
+                }),
                 "分",
               )}
             </div>
@@ -175,19 +193,23 @@ export function CustomRangePicker({ value, onApply, onCancel, className }: Custo
           {missingDate ? "请选择有效的开始和结束日期" : "结束时间需晚于开始时间"}
         </p>
       )}
-      <div className="flex justify-end gap-2 border-t border-border/70 pt-4">
-        {onCancel && <Button type="button" variant="outline" onClick={onCancel}>取消</Button>}
-        <Button
-          type="button"
-          disabled={missingDate || invalidSpan}
-          onClick={() => {
-            if (start === null || end === null || start >= end) return;
-            onApply({ start, end });
-          }}
-        >
-          应用时间
-        </Button>
-      </div>
+      {(onCancel || onApply) && (
+        <div className="flex justify-end gap-2 border-t border-border/70 pt-4">
+          {onCancel && <Button type="button" variant="outline" onClick={onCancel}>取消</Button>}
+          {onApply && (
+            <Button
+              type="button"
+              disabled={missingDate || invalidSpan}
+              onClick={() => {
+                if (start === null || end === null || start >= end) return;
+                onApply({ start, end });
+              }}
+            >
+              应用时间
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

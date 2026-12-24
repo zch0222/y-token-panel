@@ -139,8 +139,6 @@ export function GlobalFilterBar({
   const [customDraft, setCustomDraft] = useState<{ start: number; end: number } | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [mobileCustom, setMobileCustom] = useState(false);
-  const [mobileCustomDraft, setMobileCustomDraft] = useState<{ start: number; end: number } | null>(null);
   const [draft, setDraft] = useState<UsageQueryFilters>(filters);
   const extraCount = extraKeys.filter((key) => filters[key] !== "all").length;
   const hasFilters = filters.range !== "today" || filters.harness !== "all" || extraCount > 0;
@@ -157,7 +155,6 @@ export function GlobalFilterBar({
   };
   const openDraft = (mobile: boolean) => {
     setDraft(filters);
-    setMobileCustom(false);
     if (mobile) setMobileOpen(true);
     else setMoreOpen(true);
   };
@@ -300,11 +297,9 @@ export function GlobalFilterBar({
                   value={draft.range}
                   onValueChange={(range) => {
                     if (range === "custom") {
-                      setMobileCustomDraft(appliedCustom ?? defaultCustomRange());
-                      setMobileCustom(true);
+                      setDraft({ ...draft, range: "custom", ...(appliedCustom ?? defaultCustomRange()) });
                       return;
                     }
-                    setMobileCustom(false);
                     setDraft({ ...draft, range: (range as RangeKey | null) ?? "today", start: undefined, end: undefined });
                   }}
                 >
@@ -317,13 +312,16 @@ export function GlobalFilterBar({
                 </Select>
               </label>
             )}
-            {mobileCustom && mobileCustomDraft && (
+            {draft.range === "custom" && (
               <CustomRangePicker
-                value={mobileCustomDraft}
-                onCancel={() => setMobileCustom(false)}
-                onApply={(range) => {
-                  setDraft({ ...draft, range: "custom", ...range });
-                  setMobileCustom(false);
+                value={{
+                  start: draft.start ?? appliedCustom?.start ?? defaultCustomRange().start,
+                  end: draft.end ?? appliedCustom?.end ?? defaultCustomRange().end,
+                }}
+                onChange={(range) => {
+                  setDraft((previous) => range
+                    ? { ...previous, range: "custom", start: range.start, end: range.end }
+                    : { ...previous, range: "custom", start: undefined, end: undefined });
                 }}
               />
             )}

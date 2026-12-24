@@ -80,8 +80,10 @@ test("总览以速度和首 Token 为先，筛选、趋势指标与深色模式�
   await page.getByRole("option", { name: "10 时" }).click();
   expect(requests.some((url) => url.pathname === "/api/usage/query" && url.searchParams.get("range") === "custom")).toBe(false);
   await page.getByRole("button", { name: "应用时间" }).click();
-  await expect(page.getByLabel("时间范围")).toContainText("10:15–23:00");
+  await expect(page.getByLabel("时间范围")).toContainText("10:15–23:59");
   await expect.poll(() => requests.filter((url) => url.pathname === "/api/usage/query" && url.searchParams.get("range") === "custom").length).toBe(1);
+  const customQuery = requests.filter((url) => url.pathname === "/api/usage/query" && url.searchParams.get("range") === "custom").at(-1);
+  expect(Number(customQuery?.searchParams.get("end"))).toBe(new Date(new Date().setHours(23, 59, 59, 999)).getTime());
 });
 
 test("请求日志全量排序、分页、局部筛选、详情和导出共用条件", async ({ page }) => {
